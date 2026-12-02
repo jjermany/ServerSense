@@ -16,6 +16,7 @@ from serversense.services.ai import (
     chat,
 )
 from serversense.services.demo import seed_demo_data
+from serversense.services.sense_jobs import _safe_error
 
 
 def _stream(*chunks: dict) -> bytes:
@@ -442,3 +443,78 @@ def test_upgrade_title_follow_up_requires_fresh_evidence_and_inherits_period() -
         _required_tool(question, history + [{"role": "assistant", "content": "CPU is at 10%."}])
         is None
     )
+
+
+async def test_ollama_retries_rejected_reasoning_level_without_reasoning(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(payload)
+        if payload.get("reasoning_effort") == "low":
+            return httpx.Response(
+                400, json={"error": 'think value "low" is not supported for this model'}
+            )
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(
+                _stream({"choices": [{"delta": {"content": "Answer without levels."}}]})
+            ),
+        )
+
+    transport = httpx.MockTransport(handler)
+    async_client = httpx.AsyncClient
+
+    def client_factory(**kwargs: object) -> httpx.AsyncClient:
+        return async_client(transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    with SessionLocal() as db:
+        answer, _, _ = await chat(
+            db,
+            "What changed on my server today?",
+            {
+                "provider": "ollama",
+                "endpoint": "http://ollama.test:11434",
+                "model": "qwen3.5:4b",
+                "timeout_seconds": 5,
+            },
+        )
+
+    assert answer == "Answer without levels."
+    assert [call["reasoning_effort"] for call in calls] == ["low", "none"]
+
+
+async def test_provider_http_error_keeps_a_bounded_safe_reason(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json={"error": {"message": 'model "missing:1b" not found\x1b[31m' + "x" * 600}}
+        )
+
+    transport = httpx.MockTransport(handler)
+    async_client = httpx.AsyncClient
+
+    def client_factory(**kwargs: object) -> httpx.AsyncClient:
+        return async_client(transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    with SessionLocal() as db, pytest.raises(httpx.HTTPStatusError) as caught:
+        await chat(
+            db,
+            "What changed on my server today?",
+            {
+                "provider": "openai_compatible",
+                "endpoint": "http://model.test",
+                "model": "missing:1b",
+                "timeout_seconds": 5,
+            },
+        )
+
+    message = _safe_error(caught.value)
+    assert message.startswith('The model endpoint returned HTTP 400: model "missing:1b" not found')
+    assert "\x1b" not in message
+    assert len(message) < 300

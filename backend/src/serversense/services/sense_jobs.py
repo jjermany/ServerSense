@@ -351,6 +351,9 @@ def _safe_error(exc: Exception, config: dict[str, Any] | None = None) -> str:
             f"{max_runtime:g}-second maximum runtime. You can retry this job."
         )
     if isinstance(exc, httpx.HTTPStatusError):
+        detail = getattr(exc, "provider_detail", "")
+        if detail:
+            return f"The model endpoint returned HTTP {exc.response.status_code}: {detail}"
         return f"The model endpoint returned HTTP {exc.response.status_code}."
     if isinstance(exc, httpx.HTTPError):
         return f"The model connection failed: {type(exc).__name__}."

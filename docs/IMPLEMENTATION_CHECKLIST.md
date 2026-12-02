@@ -61,7 +61,7 @@ Last updated: 2026-10-21
 - [x] Automatically loaded primary/fallback Codex model dropdowns with preserved selections and refresh/retry; terminal streams safely handle jobs without a response message
 - [x] Independently configured fallback provider/model with encrypted credentials and connection testing; single availability/usage failover within the original job runtime, immutable credential-free queued snapshots, answering-model provenance, incomplete primary partial history, and tool-free optional background fallback
 
-- [x] Ollama-compatible `/v1` endpoint configuration with bounded low-reasoning interactive responses, a no-reasoning empty-response retry, and suppressed reasoning for short background responses
+- [x] Ollama-compatible `/v1` endpoint configuration with bounded low-reasoning interactive responses, a no-reasoning retry for rejected reasoning levels and empty responses, bounded provider HTTP error reasons, and suppressed reasoning for short background responses
 - [x] encrypted provider key, health test, enforced token-window prompt budget, context/temperature/timeout/tool settings UI
 - [x] explicit removal of a previously saved AI provider API key without resetting other AI settings
 - [x] conversation/message/tool-call persistence
@@ -78,7 +78,7 @@ Last updated: 2026-10-21
 - [x] Single-copy compact Codex background snapshots with ten labeled upgrade-title examples, preserved counts, enforced context safety, and structured safe provider failure categories with dashboard recovery guidance
 - [x] deterministic intent router with explicit ServerSense/SENSE AI provenance, configuration-aware sidebar status, and no-model factual telemetry responses
 - [x] persistent bounded FIFO AI job queue with immutable model snapshots, explicit cancel/retry, uninterrupted post-threshold streaming, and restart interruption recovery
-- [x] provider model discovery, minimal-generation health test, native-tool capability hints, and curated-context fallback
+- [x] provider model discovery with a selectable detected-model dropdown, minimal-generation health test, native-tool capability hints, and curated-context fallback
 - [x] conversation summaries, structured references, model/provider message provenance, rename, search, configurable retention, and cascade deletion
 - [x] separate background and hard-runtime settings, total context/telemetry budgets, retention/tool compatibility, timing diagnostics, UTC-safe live/persisted per-message elapsed time, and Ask SENSE job UI
 - [x] partial-response preservation for timeout/cancel/failure/interruption, explicit provider-inactivity/connection versus overall-runtime error details, plus deduplicated global/per-job long-running notifications, dismissible in-app notices, and category-controlled delivery of 200-character plain-text result summaries through configured notification providers

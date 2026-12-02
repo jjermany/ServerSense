@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,6 +32,62 @@ class ChatEvent:
     message: str = ""
     tools: tuple[str, ...] = ()
     model: str = ""
+
+
+_PROVIDER_ERROR_BODY_LIMIT = 8 * 1024
+_PROVIDER_ERROR_DETAIL_CHARS = 200
+
+
+class ProviderHTTPError(httpx.HTTPStatusError):
+    """A provider HTTP failure carrying only a short, sanitized server reason."""
+
+    def __init__(
+        self, message: str, *, request: httpx.Request, response: httpx.Response, detail: str
+    ) -> None:
+        super().__init__(message, request=request, response=response)
+        self.provider_detail = detail
+
+
+def _provider_error_detail(body: bytes) -> str:
+    """Extract a bounded single-line error reason from an OpenAI/Ollama error body."""
+    try:
+        payload = json.loads(body.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        error = error.get("message")
+    if not isinstance(error, str):
+        return ""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", error)
+    text = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", text).split())
+    if len(text) > _PROVIDER_ERROR_DETAIL_CHARS:
+        text = text[: _PROVIDER_ERROR_DETAIL_CHARS - 1].rstrip() + "…"
+    return text
+
+
+async def _raise_provider_status(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    body = bytearray()
+    decoder = BoundedDecoder(
+        response.headers.get("content-encoding", ""), _PROVIDER_ERROR_BODY_LIMIT
+    )
+    try:
+        async for chunk in response.aiter_raw():
+            body.extend(decoder.feed(chunk))
+            if len(body) >= _PROVIDER_ERROR_BODY_LIMIT:
+                break
+    except httpx.StreamConsumed:
+        body = bytearray(response.content[:_PROVIDER_ERROR_BODY_LIMIT])
+    except (httpx.HTTPError, ValueError):
+        pass
+    raise ProviderHTTPError(
+        f"Model endpoint returned HTTP {response.status_code}",
+        request=response.request,
+        response=response,
+        detail=_provider_error_detail(bytes(body[:_PROVIDER_ERROR_BODY_LIMIT])),
+    )
 
 
 @dataclass(frozen=True)
@@ -355,7 +412,7 @@ async def _provider_turn(
         headers=headers | {"Accept-Encoding": "gzip, deflate"},
         json=payload,
     ) as response:
-        response.raise_for_status()
+        await _raise_provider_status(response)
         async for line in _bounded_provider_lines(response):
             line = line.strip()
             if not line:
@@ -454,6 +511,7 @@ async def chat_stream(
             "The current request and required SENSE instructions exceed the configured "
             "context window. Increase Context window or shorten the request."
         )
+    ollama_reasoning = "low" if provider == "ollama" else None
     async with httpx.AsyncClient(timeout=timeout) as client:
         for turn_number in range(max_calls + 1):
             outgoing_messages = [dict(message) for message in messages]
@@ -497,10 +555,10 @@ async def chat_stream(
                 "max_tokens": int(config.get("max_output_tokens", 512)),
                 "stream": True,
             }
-            if provider == "ollama":
+            if ollama_reasoning:
                 # Keep some reasoning for interactive analysis, but retry without the
                 # hidden trace if it consumes the bounded budget before any usable output.
-                payload["reasoning_effort"] = "low"
+                payload["reasoning_effort"] = ollama_reasoning
             if native_tools:
                 payload["tools"] = provider_tools
                 payload["tool_choice"] = (
@@ -518,12 +576,29 @@ async def chat_stream(
                     if provider == "codex"
                     else _provider_turn(client, endpoint, headers, payload)
                 )
-                async for item in provider_stream:
-                    if isinstance(item, str):
-                        turn_parts.append(item)
-                        yield ChatEvent("delta", item)
-                    else:
-                        turn = item
+                try:
+                    async for item in provider_stream:
+                        if isinstance(item, str):
+                            turn_parts.append(item)
+                            yield ChatEvent("delta", item)
+                        else:
+                            turn = item
+                except httpx.HTTPStatusError as exc:
+                    # Many Ollama versions accept graded reasoning levels only for
+                    # specific model families and reject them with HTTP 400 for others.
+                    if (
+                        exc.response.status_code != 400
+                        or payload.get("reasoning_effort") != "low"
+                        or turn_parts
+                    ):
+                        raise
+                    ollama_reasoning = "none"
+                    can_retry_without_reasoning = False
+                    payload["reasoning_effort"] = "none"
+                    yield ChatEvent(
+                        "activity", "Retrying without a separate reasoning level for this model…"
+                    )
+                    continue
                 if turn is None:
                     raise RuntimeError("SENSE provider ended without a response")
                 if turn.content.strip() or turn.tool_calls or not can_retry_without_reasoning:

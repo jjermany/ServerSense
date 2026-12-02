@@ -108,6 +108,33 @@ describe("AI settings", () => {
     expect(screen.getByLabelText("Model")).toHaveValue("unsaved-model");
   });
 
+  it("offers discovered Ollama models as a selectable list with a manual option", async () => {
+    vi.mocked(api).mockImplementation((path: string) => {
+      if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
+      if (path.endsWith("/general")) return Promise.resolve(generalConfig);
+      if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/ai/models") return Promise.resolve({
+        models: [{ id: "qwen3.5:4b", supports_tools: true }, { id: "llama3.2:3b", supports_tools: null }],
+      });
+      return Promise.resolve({ ...aiConfig, provider: "ollama", model: "qwen3.5:4b" });
+    });
+    render(<SettingsPage />);
+    const textInput = await screen.findByLabelText("Model");
+    expect(textInput.tagName).toBe("INPUT");
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    expect(await screen.findByText("Found 2 models.")).toBeVisible();
+    const picker = screen.getByLabelText("Model");
+    expect(picker.tagName).toBe("SELECT");
+    expect(picker).toHaveValue("qwen3.5:4b");
+    expect(screen.getByRole("option", { name: "llama3.2:3b" })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: "llama3.2:3b" } });
+    expect(screen.getByLabelText("Model")).toHaveValue("llama3.2:3b");
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "__custom__" } });
+    const manual = screen.getByLabelText("Model");
+    expect(manual.tagName).toBe("INPUT");
+    expect(manual).toHaveValue("llama3.2:3b");
+  });
+
   it("excludes settings values from credential autofill and saves Codex reasoning", async () => {
     const { container } = render(<SettingsPage />);
     const model = await screen.findByLabelText("Model");

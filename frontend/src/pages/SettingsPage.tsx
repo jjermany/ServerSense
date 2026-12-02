@@ -191,6 +191,8 @@ const sectionFromHash = () => {
   return settingsSections.some((section) => section.id === id) ? id : "monitoring";
 };
 
+const MANUAL_MODEL_OPTION = "__custom__";
+
 export default function SettingsPage() {
   const { timeZone, setTimeZone } = useTimeZone();
   const [config, setConfig] = useState<AIConfig>();
@@ -203,6 +205,7 @@ export default function SettingsPage() {
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
   const [actions, setActions] = useState<Record<string, ActionStatus>>({});
   const [models, setModels] = useState<Array<{ id: string; supports_tools?: boolean | null }>>([]);
+  const [manualModel, setManualModel] = useState(false);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
   const [activeSection, setActiveSection] = useState(sectionFromHash);
@@ -385,6 +388,7 @@ export default function SettingsPage() {
           "/api/settings/ai/models",
         );
         setModels(result.models);
+        setManualModel(false);
         return result;
       },
       (result) => `Found ${result.models.length} model${result.models.length === 1 ? "" : "s"}.`,
@@ -606,7 +610,7 @@ export default function SettingsPage() {
                 <div className="field-grid">
                   <label>
                     Provider
-                    <select name="provider" value={selectedProvider} onChange={(event) => setSelectedProvider(event.target.value)}>
+                    <select name="provider" value={selectedProvider} onChange={(event) => { setSelectedProvider(event.target.value); setModels([]); }}>
                       <option value="disabled">Built-in deterministic mode</option>
                       <option value="ollama">Ollama-compatible</option>
                       <option value="openai_compatible">OpenAI-compatible API</option>
@@ -617,12 +621,34 @@ export default function SettingsPage() {
                     Model
                     {selectedProvider === "codex" ? <CodexModelPicker name="model" value={model} onChange={setModel} /> : <>
                     <span className="input-action">
-                      <input {...nonCredentialInput} name="model" value={model} onChange={(event) => setModel(event.target.value)} list="ai-model-list" placeholder="e.g. llama3.2:3b" />
+                      {models.length > 0 && !manualModel ? (
+                        <select
+                          name="model"
+                          value={model}
+                          onChange={(event) => {
+                            if (event.target.value === MANUAL_MODEL_OPTION) setManualModel(true);
+                            else setModel(event.target.value);
+                          }}
+                        >
+                          <option value="">Select a detected model</option>
+                          {model && !models.some((item) => item.id === model) && <option value={model}>{model} (current selection)</option>}
+                          {models.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.id}{item.supports_tools === false ? " (no tool support)" : ""}
+                            </option>
+                          ))}
+                          <option value={MANUAL_MODEL_OPTION}>Enter a model name manually…</option>
+                        </select>
+                      ) : (
+                        <input {...nonCredentialInput} name="model" value={model} onChange={(event) => setModel(event.target.value)} placeholder="e.g. llama3.2:3b" />
+                      )}
                       <button type="button" className="secondary" onClick={() => void discoverModels()} disabled={actions["ai-models"]?.phase === "pending"}>
                         <RefreshCw size={14} /> Refresh
                       </button>
                     </span>
-                    <datalist id="ai-model-list">{models.map((model) => <option key={model.id} value={model.id} />)}</datalist></>}
+                    {models.length > 0 && manualModel && (
+                      <button type="button" className="link-button" onClick={() => setManualModel(false)}>Choose from {models.length} detected model{models.length === 1 ? "" : "s"}</button>
+                    )}</>}
                   </label>
                 </div>
                 {selectedProvider === "codex" ? <><input {...nonCredentialInput} type="hidden" name="endpoint" value="" /></> : <div className="field-grid">
