@@ -123,6 +123,7 @@ def config_snapshot(config: dict[str, Any]) -> dict[str, Any]:
         "max_output_tokens",
         "tool_calling",
         "codex_reasoning_effort",
+        "reasoning_effort",
         "background_threshold_seconds",
         "max_runtime_seconds",
         "max_context_chars",
@@ -165,6 +166,9 @@ def job_config_with_live_credentials(
             "fallback_provider": "disabled",
             "codex_reasoning_effort": "low",
             "fallback_codex_reasoning_effort": "low",
+            # Jobs queued before the unified reasoning setting use the model default.
+            "reasoning_effort": "default",
+            "fallback_reasoning_effort": "default",
         }
         | snapshot
     )
@@ -387,18 +391,18 @@ def _safe_error(exc: Exception, config: dict[str, Any] | None = None) -> str:
         return (
             f"ServerSense could not connect to the model provider within "
             f"{connect_timeout:g} seconds. This connection limit is separate from the "
-            f"configured {max_runtime:g}-second maximum runtime. You can retry this job."
+            f"{max_runtime:g}-second maximum runtime. You can retry this job."
         )
     if isinstance(exc, httpx.ReadTimeout):
         return (
             f"The model provider sent no response data for {provider_timeout:g} seconds. "
-            f"This provider inactivity timeout is separate from the configured "
+            f"This provider inactivity timeout is separate from the "
             f"{max_runtime:g}-second maximum runtime. You can retry this job."
         )
     if isinstance(exc, httpx.TimeoutException):
         return (
-            f"The model request reached the configured {provider_timeout:g}-second "
-            f"provider I/O timeout. This is separate from the configured "
+            f"The model request reached the {provider_timeout:g}-second "
+            f"provider I/O timeout. This is separate from the "
             f"{max_runtime:g}-second maximum runtime. You can retry this job."
         )
     if isinstance(exc, httpx.HTTPStatusError):
@@ -778,7 +782,7 @@ async def _run_job(job_id: str) -> None:
                     db,
                     job,
                     "timed_out",
-                    f"SENSE AI reached the configured {runtime:g}-second analysis limit. The partial response has been preserved.",
+                    f"SENSE AI reached its {runtime:g}-second analysis limit. The partial response has been preserved.",
                     notify=True,
                 )
                 await _deliver_external_notification_async(notice)

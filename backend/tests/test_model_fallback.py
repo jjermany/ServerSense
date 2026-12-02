@@ -258,6 +258,7 @@ async def test_switching_models_does_not_reset_the_tool_budget(
             "provider": "openai_compatible",
             "endpoint": "http://primary.test",
             "max_tool_calls": 1,
+            "fallback_provider": "openai_compatible",
             "fallback_context_window": 32768,
         }
         db.commit()

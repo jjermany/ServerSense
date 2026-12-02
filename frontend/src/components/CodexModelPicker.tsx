@@ -3,12 +3,13 @@ import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 
 type Props = {
+  id?: string;
   name: string;
   value: string;
   onChange: (value: string) => void;
 };
 
-export default function CodexModelPicker({ name, value, onChange }: Props) {
+export default function CodexModelPicker({ id, name, value, onChange }: Props) {
   const [models, setModels] = useState<Array<{ id: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -38,7 +39,7 @@ export default function CodexModelPicker({ name, value, onChange }: Props) {
   return (
     <>
       <span className="input-action">
-        <select name={name} aria-label={name === "model" ? "Model" : "Fallback model"} value={value} onChange={(event) => onChange(event.target.value)} aria-busy={loading}>
+        <select id={id} name={name} aria-label={name === "model" ? "Model" : "Fallback model"} value={value} onChange={(event) => onChange(event.target.value)} aria-busy={loading}>
           <option value="">{loading ? "Loading Codex models..." : "Select a Codex model"}</option>
           {savedModelMissing && <option value={value}>{value} (current selection)</option>}
           {models.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}

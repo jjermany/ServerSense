@@ -613,7 +613,7 @@ async def provider_turn(
             config, dynamic_tools
         ):
             raise CodexError(
-                "Codex context exceeds the configured prompt budget. Increase Context window or shorten the request.",
+                "Codex context exceeds ServerSense's managed prompt budget. Shorten the request or start a new conversation.",
                 category="context_limit",
             )
         thread = await client.rpc(

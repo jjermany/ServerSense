@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 from pytest import MonkeyPatch
 
 from serversense.db import SessionLocal
 from serversense.models import Alert, Event
-from serversense.services import http_requests
+from serversense.services import http_requests, model_context
 from serversense.services.proactive import explain_alerts
 
 
@@ -88,13 +89,24 @@ def test_proactive_explanation_is_opt_in_and_uses_no_tools(monkeypatch: MonkeyPa
         db.commit()
 
 
-def test_ollama_proactive_explanation_disables_reasoning(monkeypatch: MonkeyPatch) -> None:
-    payloads: list[dict] = []
+@pytest.mark.parametrize("v1_only", [False, True], ids=["native", "v1-only-server"])
+def test_ollama_proactive_explanation_disables_reasoning(
+    monkeypatch: MonkeyPatch, v1_only: bool
+) -> None:
+    requests: list[tuple[str, dict]] = []
 
     def fake_post(url: str, **kwargs: object) -> httpx.Response:
         payload = kwargs["json"]
         assert isinstance(payload, dict)
-        payloads.append(payload)
+        requests.append((url, payload))
+        if url.endswith("/api/chat"):
+            if v1_only:
+                httpx.Response(404, request=httpx.Request("POST", url)).raise_for_status()
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={"message": {"role": "assistant", "content": "Measured alert."}, "done": True},
+            )
         return httpx.Response(
             200,
             request=httpx.Request("POST", url),
@@ -108,7 +120,7 @@ def test_ollama_proactive_explanation_disables_reasoning(monkeypatch: MonkeyPatc
             severity="warning",
             title="Storage low",
             message="Only 5% remains.",
-            fingerprint=f"proactive-ollama-{datetime.now(UTC).timestamp()}",
+            fingerprint=f"proactive-ollama-{datetime.now(UTC).timestamp()}-{v1_only}",
             data={"free_percent": 5},
         )
         db.add(alert)
@@ -124,7 +136,19 @@ def test_ollama_proactive_explanation_disables_reasoning(monkeypatch: MonkeyPatc
             },
         )
         assert event is not None
-        assert payloads[0]["reasoning_effort"] == "none"
+        assert event.message == "Measured alert."
+        native_url, native = requests[0]
+        assert native_url == "http://ollama.test:11434/api/chat"
+        assert native["think"] is False
+        assert native["stream"] is False
+        assert native["options"]["num_predict"] == 240
+        assert native["options"]["num_ctx"] == 8192
+        if v1_only:
+            assert requests[1][0] == "http://ollama.test:11434/v1/chat/completions"
+            assert requests[1][1]["reasoning_effort"] == "none"
+            assert model_context.is_v1_only("http://ollama.test:11434")
+        else:
+            assert len(requests) == 1
         db.delete(event)
         db.delete(alert)
         db.commit()

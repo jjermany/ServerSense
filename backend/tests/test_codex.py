@@ -724,6 +724,8 @@ def test_codex_reasoning_settings_are_validated() -> None:
 
     from serversense.schemas import AISettings
 
-    for field in ("codex_reasoning_effort", "fallback_codex_reasoning_effort"):
+    for field in ("reasoning_effort", "fallback_reasoning_effort"):
         with pytest.raises(ValidationError):
             AISettings(**{field: "unbounded"})
+        for value in ("default", "off", "on", "low", "medium", "high"):
+            assert getattr(AISettings(**{field: value}), field) == value

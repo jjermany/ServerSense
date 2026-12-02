@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from serversense.db import Base
 from serversense.models import Setting, StorageSample
 from serversense.services import dashboard_insights as insights
+from serversense.services import model_context
 
 
 @pytest.fixture
@@ -33,6 +34,12 @@ def summary_db() -> Iterator[Session]:
         db.commit()
         yield db
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def v1_only_ollama() -> None:
+    # These scheduling tests use the /v1 path of a v1-only "Ollama-compatible" server.
+    model_context.mark_v1_only("http://ollama.test")
 
 
 def config() -> dict[str, Any]:

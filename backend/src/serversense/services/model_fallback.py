@@ -17,6 +17,7 @@ FALLBACK_FIELDS = (
     "timeout_seconds",
     "tool_calling",
     "codex_reasoning_effort",
+    "reasoning_effort",
 )
 
 

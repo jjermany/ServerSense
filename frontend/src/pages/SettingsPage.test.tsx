@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import SettingsPage from "./SettingsPage";
@@ -10,14 +10,63 @@ const aiConfig = {
   model: "local-model",
   endpoint: "http://local-model.test",
   api_key_configured: false,
-  context_window: 8192,
-  temperature: 0.2,
-  timeout_seconds: 30,
-  max_tool_calls: 5,
-  max_output_tokens: 512,
+  reasoning_effort: null as string | null,
+  fallback_provider: "disabled",
+  fallback_model: "",
+  fallback_endpoint: "",
+  fallback_api_key_configured: false,
+  fallback_reasoning_effort: null as string | null,
+  conversation_retention_days: 30,
+  notify_long_running_jobs: true,
+  browser_notifications: false,
   proactive_insights: false,
   dashboard_summaries: false,
 };
+type AITestConfig = typeof aiConfig;
+
+const REMOVED_FIELDS = [
+  "context_window", "temperature", "max_output_tokens", "timeout_seconds", "max_runtime_seconds",
+  "max_tool_calls", "tool_calling", "max_concurrent_jobs", "max_queued_jobs", "max_context_chars",
+  "max_telemetry_chars", "background_threshold_seconds", "codex_reasoning_effort",
+  "fallback_context_window", "fallback_temperature", "fallback_timeout_seconds", "fallback_tool_calling",
+  "fallback_codex_reasoning_effort", "fallback_max_output_tokens",
+];
+
+const noReasoning = { model: "local-model", reasoning_options: [], default_reasoning: null, context_length: null, context_source: "unknown", supports_tools: null };
+const thinkingToggle = { model: "qwen3:4b", reasoning_options: ["default", "off", "on"], default_reasoning: "default", context_length: 4096, context_source: "loaded", supports_tools: true };
+const gptOssLevels = { model: "gpt-oss:20b", reasoning_options: ["low", "medium", "high"], default_reasoning: "medium", context_length: 131072, context_source: "model_max", supports_tools: true };
+
+type Route = (path: string, options?: RequestInit) => unknown;
+/** Default API double; a route returning undefined falls through to the defaults. */
+function mockApi(ai: AITestConfig = aiConfig, route: Route = () => undefined) {
+  vi.mocked(api).mockImplementation((path: string, options?: RequestInit) => {
+    const custom = route(path, options);
+    if (custom !== undefined) return custom instanceof Promise ? custom : Promise.resolve(custom);
+    if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
+    if (path.endsWith("/general")) return Promise.resolve(generalConfig);
+    if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+    if (path.startsWith("/api/settings/ai/model-info")) return Promise.resolve(noReasoning);
+    if (path.startsWith("/api/settings/ai/models")) return Promise.resolve({ models: [] });
+    if (path === "/api/settings/ai/codex/models") return Promise.resolve({ models: [{ id: "gpt-5.4" }] });
+    if (path.startsWith("/api/settings/ai/codex")) {
+      return Promise.resolve({ signed_in: false, plan: null, login: null, limits: [], measured_at: "2030-01-01T00:00:00Z" });
+    }
+    if (path === "/api/settings/ai" && options?.method === "PUT") {
+      const body = JSON.parse(String(options.body));
+      delete body.api_key;
+      delete body.fallback_api_key;
+      return Promise.resolve({ ...ai, ...body });
+    }
+    return Promise.resolve(ai);
+  });
+}
+const savedPayload = () => {
+  const call = vi.mocked(api).mock.calls.find(([path, options]) => path === "/api/settings/ai" && options?.method === "PUT");
+  return call ? JSON.parse(String(call[1]?.body)) : undefined;
+};
+const aiCard = () => screen.getByRole("region", { name: "SENSE AI settings" });
+const modelInfoCalls = (target: "primary" | "fallback") =>
+  vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith(`/api/settings/ai/model-info?target=${target}`));
 
 const alertConfig = {
   free_percent_threshold: 10,
@@ -59,14 +108,8 @@ const integrationsConfig = { available_providers: [], configured: [] };
 describe("AI settings", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "#ai");
-    vi.mocked(api).mockClear();
-    vi.mocked(api).mockImplementation((path: string) => {
-      if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
-      if (path.endsWith("/general")) return Promise.resolve(generalConfig);
-      if (path === "/api/integrations")
-        return Promise.resolve(integrationsConfig);
-      return Promise.resolve(aiConfig);
-    });
+    vi.mocked(api).mockReset();
+    mockApi();
   });
   afterEach(cleanup);
 
@@ -108,34 +151,35 @@ describe("AI settings", () => {
     expect(screen.getByLabelText("Model")).toHaveValue("unsaved-model");
   });
 
-  it("offers discovered Ollama models as a selectable list with a manual option", async () => {
-    vi.mocked(api).mockImplementation((path: string) => {
-      if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
-      if (path.endsWith("/general")) return Promise.resolve(generalConfig);
-      if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
-      if (path === "/api/settings/ai/models") return Promise.resolve({
-        models: [{ id: "qwen3.5:4b", supports_tools: true }, { id: "llama3.2:3b", supports_tools: null }],
-      });
-      return Promise.resolve({ ...aiConfig, provider: "ollama", model: "qwen3.5:4b" });
-    });
+  it("auto-discovers Ollama models on load, preserves the selection, and offers manual entry", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", model: "qwen3.5:4b" }, (path) => path === "/api/settings/ai/models"
+      ? { models: [{ id: "qwen3.5:4b", supports_tools: true }, { id: "llama3.2:3b", supports_tools: false }] }
+      : undefined);
     render(<SettingsPage />);
-    const textInput = await screen.findByLabelText("Model");
-    expect(textInput.tagName).toBe("INPUT");
-    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
-    expect(await screen.findByText("Found 2 models.")).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText("Model").tagName).toBe("SELECT"));
     const picker = screen.getByLabelText("Model");
-    expect(picker.tagName).toBe("SELECT");
     expect(picker).toHaveValue("qwen3.5:4b");
-    expect(screen.getByRole("option", { name: "llama3.2:3b" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "llama3.2:3b (no tool support)" })).toBeInTheDocument();
+    expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/api/settings/ai/models")).toHaveLength(1);
     fireEvent.change(picker, { target: { value: "llama3.2:3b" } });
     expect(screen.getByLabelText("Model")).toHaveValue("llama3.2:3b");
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "__custom__" } });
     const manual = screen.getByLabelText("Model");
     expect(manual.tagName).toBe("INPUT");
     expect(manual).toHaveValue("llama3.2:3b");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(await screen.findByText("Found 2 models.")).toBeVisible();
+    expect(screen.getByLabelText("Model").tagName).toBe("SELECT");
   });
 
-  it("excludes settings values from credential autofill and saves Codex reasoning", async () => {
+  it("does not auto-discover models before an endpoint is saved", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", endpoint: "" });
+    render(<SettingsPage />);
+    expect(await screen.findByLabelText("Model")).toHaveProperty("tagName", "INPUT");
+    expect(screen.getByText(/ServerSense sizes the context automatically/)).toBeInTheDocument();
+    expect(vi.mocked(api).mock.calls.some(([path]) => String(path).startsWith("/api/settings/ai/models"))).toBe(false);
+  });
+  it("excludes settings values from credential autofill", async () => {
     const { container } = render(<SettingsPage />);
     const model = await screen.findByLabelText("Model");
     expect(model).toHaveAttribute("autocomplete", "off");
@@ -143,13 +187,21 @@ describe("AI settings", () => {
     const credential = container.querySelector('input[name="api_key"]');
     expect(credential).toHaveAttribute("autocomplete", "off");
     expect(credential).toHaveAttribute("data-lpignore", "true");
-    fireEvent.change(screen.getByLabelText(/Codex reasoningHigher/), { target: { value: "high" } });
-    fireEvent.submit(model.closest("form")!);
-    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/settings/ai", expect.objectContaining({
-      method: "PUT", body: expect.stringContaining('"codex_reasoning_effort":"high"'),
-    })));
   });
 
+  it("shows only connection, fallback, and features with no tuning knobs", async () => {
+    const { container } = render(<SettingsPage />);
+    await screen.findByLabelText("Model");
+    const subnav = screen.getByRole("navigation", { name: "SENSE AI controls" });
+    expect(Array.from(subnav.querySelectorAll("a")).map((link) => link.textContent)).toEqual(["Connection", "Fallback", "Features"]);
+    for (const field of REMOVED_FIELDS) {
+      expect(container.querySelector(`[name="${field}"]`)).toBeNull();
+    }
+    for (const label of [/Context window/i, /Temperature/i, /Maximum tool calls/i, /timeout/i, /Maximum runtime/i, /Concurrent AI jobs/i, /queued jobs/i, /Maximum AI context/i, /Maximum telemetry/i, /Background after/i, /Tool compatibility/i, /response tokens/i, /Codex reasoning/i]) {
+      expect(within(aiCard()).queryByLabelText(label)).not.toBeInTheDocument();
+    }
+    expect(screen.getByLabelText("Conversation retention (days)")).toHaveValue(30);
+  });
   it("shows loading progress and can retry a failed initial request", async () => {
     let rejectLoad: ((reason?: unknown) => void) | undefined;
     vi.mocked(api).mockImplementationOnce(
@@ -178,30 +230,25 @@ describe("AI settings", () => {
     expect(await screen.findByRole("heading", { name: "SENSE AI" })).toBeVisible();
   });
 
-  it("explains that provider inactivity can stop a job before maximum runtime", async () => {
-    render(<SettingsPage />);
-
-    expect(await screen.findByText("Provider inactivity timeout (seconds)")).toBeInTheDocument();
-    expect(screen.getByText(/This can stop a stalled request before the overall job runtime limit/)).toBeInTheDocument();
-    expect(screen.getByText(/Provider inactivity and connection limits can stop a request sooner/)).toBeInTheDocument();
-  });
-
   it("saves an independent Ollama fallback and tests that saved connection", async () => {
     render(<SettingsPage />);
     const provider = await screen.findByLabelText("Fallback provider");
     fireEvent.change(provider, { target: { value: "ollama" } });
     fireEvent.change(screen.getByLabelText("Fallback model"), { target: { value: "llama-backup" } });
     fireEvent.change(screen.getByLabelText(/Fallback endpoint/), { target: { value: "http://ollama.test:11434" } });
-    fireEvent.change(screen.getByLabelText("Fallback context window"), { target: { value: "8192" } });
+    expect(screen.getByText(/Save to detect this model's context size/)).toBeInTheDocument();
     fireEvent.submit(provider.closest("form")!);
     await waitFor(() => {
-      const call = vi.mocked(api).mock.calls.find(([path, options]) => path === "/api/settings/ai" && options?.method === "PUT");
-      const payload = JSON.parse(String(call?.[1]?.body));
+      const payload = savedPayload();
       expect(payload.fallback_provider).toBe("ollama");
       expect(payload.fallback_model).toBe("llama-backup");
-      expect(payload.fallback_context_window).toBe(8192);
+      expect(payload.fallback_endpoint).toBe("http://ollama.test:11434");
       expect(payload.model).toBe("local-model");
     });
+    expect(modelInfoCalls("fallback").length).toBe(0);
+    // Once saved, model details load for the fallback and its models are discovered automatically.
+    await waitFor(() => expect(modelInfoCalls("fallback").length).toBeGreaterThan(0));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/api/settings/ai/models?target=fallback", expect.anything()));
     fireEvent.click(screen.getByRole("button", { name: "Test fallback connection" }));
     await waitFor(() => expect(vi.mocked(api)).toHaveBeenCalledWith("/api/settings/ai/test?target=fallback", { method: "POST" }));
   });
@@ -225,9 +272,6 @@ describe("AI settings", () => {
       const payload = JSON.parse(String(update?.[1]?.body));
       expect(payload.proactive_insights).toBe(true);
       expect(payload.dashboard_summaries).toBe(false);
-      expect(payload.max_tool_calls).toBe(5);
-      expect(payload.max_output_tokens).toBe(512);
-      expect(payload.timeout_seconds).toBe(30);
     });
   });
 
@@ -450,5 +494,118 @@ describe("AI settings", () => {
         enabled: true,
       });
     });
+  });
+
+  it("offers reasoning toggles and the detected context for an Ollama thinking model", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", model: "qwen3:4b", reasoning_effort: "on" }, (path) =>
+      path.startsWith("/api/settings/ai/model-info?target=primary") ? thinkingToggle : undefined);
+    render(<SettingsPage />);
+    const reasoning = await screen.findByLabelText("Reasoning");
+    expect(Array.from((reasoning as HTMLSelectElement).options).map((option) => option.textContent)).toEqual(["Model default", "Off", "On"]);
+    expect(reasoning).toHaveValue("on");
+    expect(screen.getByText("Higher reasoning can improve analysis but responds more slowly.")).toBeInTheDocument();
+    expect(screen.getByText("Detected context: 4,096 tokens (loaded in Ollama)")).toBeInTheDocument();
+    expect(api).toHaveBeenCalledWith("/api/settings/ai/model-info?target=primary&model=qwen3%3A4b", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
+  it("offers reasoning levels for gpt-oss and keeps a valid saved level", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", model: "gpt-oss:20b", reasoning_effort: "high" }, (path) =>
+      path.startsWith("/api/settings/ai/model-info") ? gptOssLevels : undefined);
+    render(<SettingsPage />);
+    const reasoning = await screen.findByLabelText("Reasoning");
+    expect(Array.from((reasoning as HTMLSelectElement).options).map((option) => option.textContent)).toEqual(["Low", "Medium", "High"]);
+    expect(reasoning).toHaveValue("high");
+  });
+
+  it("hides reasoning when the model offers no options", async () => {
+    render(<SettingsPage />);
+    await waitFor(() => expect(modelInfoCalls("primary").length).toBeGreaterThan(0));
+    await screen.findByLabelText("Model");
+    expect(screen.queryByLabelText("Reasoning")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Detected context/)).not.toBeInTheDocument();
+  });
+
+  it("preselects the model default when the saved reasoning is not offered and saves it", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", model: "qwen3:4b", reasoning_effort: "high" }, (path) =>
+      path.startsWith("/api/settings/ai/model-info") ? thinkingToggle : undefined);
+    render(<SettingsPage />);
+    const reasoning = await screen.findByLabelText("Reasoning");
+    expect(reasoning).toHaveValue("default");
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(savedPayload()?.reasoning_effort).toBe("default"));
+  });
+
+  it("saves reasoning for both models without any removed tuning fields", async () => {
+    const dispatched = vi.fn();
+    window.addEventListener("serversense:ai-settings-updated", dispatched);
+    mockApi(
+      { ...aiConfig, provider: "ollama", model: "gpt-oss:20b", reasoning_effort: "medium", fallback_provider: "ollama", fallback_model: "qwen3:4b", fallback_endpoint: "http://backup.test:11434", fallback_reasoning_effort: "off" },
+      (path) => {
+        if (path.startsWith("/api/settings/ai/model-info?target=primary")) return gptOssLevels;
+        if (path.startsWith("/api/settings/ai/model-info?target=fallback")) return thinkingToggle;
+        return undefined;
+      },
+    );
+    render(<SettingsPage />);
+    fireEvent.change(await screen.findByLabelText("Reasoning"), { target: { value: "low" } });
+    const fallbackReasoning = await screen.findByLabelText("Fallback reasoning");
+    expect(fallbackReasoning).toHaveValue("off");
+    fireEvent.change(fallbackReasoning, { target: { value: "on" } });
+    fireEvent.change(within(aiCard()).getByLabelText("API key"), { target: { value: "new-secret" } });
+    const infoCallsBeforeSave = modelInfoCalls("primary").length;
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(savedPayload()).toBeDefined());
+    const payload = savedPayload();
+    expect(payload).toMatchObject({ reasoning_effort: "low", fallback_reasoning_effort: "on", api_key: "new-secret", conversation_retention_days: 30 });
+    expect(payload).not.toHaveProperty("fallback_api_key");
+    for (const field of REMOVED_FIELDS) expect(payload).not.toHaveProperty(field);
+    expect(await screen.findByText("AI settings saved securely.")).toBeVisible();
+    expect(within(aiCard()).getByLabelText("API key")).toHaveValue("");
+    expect(dispatched).toHaveBeenCalled();
+    // Model details refresh automatically from the newly saved settings.
+    await waitFor(() => expect(modelInfoCalls("primary").length).toBeGreaterThan(infoCallsBeforeSave));
+    window.removeEventListener("serversense:ai-settings-updated", dispatched);
+  });
+
+  it("keeps the form usable when model details fail and retries on request", async () => {
+    let fail = true;
+    mockApi({ ...aiConfig, provider: "ollama", model: "qwen3:4b" }, (path) => {
+      if (!path.startsWith("/api/settings/ai/model-info")) return undefined;
+      return fail ? Promise.reject(new Error("Ollama unreachable")) : thinkingToggle;
+    });
+    render(<SettingsPage />);
+    expect(await screen.findByText(/Model details are unavailable right now/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Reasoning")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(savedPayload()?.model).toBe("qwen3:4b"));
+    // Saving refreshes model details; the quiet note and its Retry return when that attempt also fails.
+    expect(await screen.findByText("AI settings saved securely.")).toBeVisible();
+    await waitFor(() => expect(modelInfoCalls("primary")).toHaveLength(2));
+    const retry = await screen.findByRole("button", { name: /Retry/ });
+    fail = false;
+    fireEvent.click(retry);
+    expect(await screen.findByLabelText("Reasoning")).toBeInTheDocument();
+  });
+
+  it("describes automatically sized context", async () => {
+    mockApi({ ...aiConfig, provider: "ollama", model: "qwen3:4b" }, (path) =>
+      path.startsWith("/api/settings/ai/model-info")
+        ? { ...thinkingToggle, context_length: 32768, context_source: "dynamic" }
+        : undefined);
+    render(<SettingsPage />);
+    expect(await screen.findByText("Context: sized automatically up to 32,768 tokens")).toBeInTheDocument();
+    expect(screen.queryByText(/Detected context/)).not.toBeInTheDocument();
+  });
+
+  it("shows Codex sign-in and Codex reasoning levels without an endpoint", async () => {
+    mockApi({ ...aiConfig, provider: "codex", model: "gpt-5.4", endpoint: "", reasoning_effort: "medium" }, (path) =>
+      path.startsWith("/api/settings/ai/model-info") ? { ...gptOssLevels, model: "gpt-5.4", context_length: null, context_source: "provider" } : undefined);
+    const { container } = render(<SettingsPage />);
+    expect(await screen.findByText("ChatGPT is not connected.")).toBeInTheDocument();
+    expect(container.querySelector('input[name="endpoint"]')).toBeNull();
+    const reasoning = await screen.findByLabelText("Reasoning");
+    expect(reasoning).toHaveValue("medium");
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(savedPayload()).toMatchObject({ provider: "codex", endpoint: "", reasoning_effort: "medium" }));
   });
 });

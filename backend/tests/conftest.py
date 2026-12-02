@@ -12,8 +12,15 @@ from fastapi.testclient import TestClient
 from serversense.db import initialize_database
 from serversense.main import app
 from serversense.security import login_limiter, login_source_limiter
+from serversense.services import model_context
 
 initialize_database()
+
+
+@pytest.fixture(autouse=True)
+def clear_model_context_cache() -> None:
+    # Detected model capabilities are cached briefly per endpoint; isolate tests.
+    model_context.clear_cache()
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from sqlalchemy import delete
 
 from serversense.db import SessionLocal
 from serversense.models import Alert, Event, StorageSample
-from serversense.services import http_requests
+from serversense.services import http_requests, model_context
 from serversense.services.dashboard_insights import (
     DASHBOARD_FAILURE_EVENT,
     latest_dashboard_summary,
@@ -16,6 +16,13 @@ from serversense.services.dashboard_insights import (
     refresh_dashboard_summary,
 )
 from serversense.services.storage import latest_storage_sample
+
+
+@pytest.fixture(autouse=True)
+def v1_only_ollama(request: pytest.FixtureRequest) -> None:
+    # Most tests here cover the /v1 path used by v1-only "Ollama-compatible" servers.
+    if request.node.name != "test_dashboard_summary_is_opt_in_bounded_and_cached":
+        model_context.mark_v1_only("http://ollama.test:11434")
 
 
 def _config(enabled: bool = True, max_runtime_seconds: int = 300) -> dict[str, object]:
@@ -43,11 +50,14 @@ def test_dashboard_summary_is_opt_in_bounded_and_cached(monkeypatch: MonkeyPatch
         request_timeout = kwargs["timeout"]
         assert isinstance(request_timeout, httpx.Timeout)
         read_timeouts.append(request_timeout.read)
-        assert url == "http://ollama.test:11434/v1/chat/completions"
+        # Ollama uses its native chat API so num_ctx is sized for the facts.
+        assert url == "http://ollama.test:11434/api/chat"
         assert "tools" not in payload
-        assert payload["max_tokens"] == 512
-        assert payload["reasoning_effort"] == "none"
-        assert payload["temperature"] == 0.3
+        assert payload["stream"] is False
+        assert payload["think"] is False
+        assert payload["options"]["num_predict"] == 512
+        assert payload["options"]["temperature"] == 0.3
+        assert payload["options"]["num_ctx"] in model_context.OLLAMA_CONTEXT_STEPS
         assert "untrusted JSON data" in payload["messages"][0]["content"]
         assert "combined_array_data_disks" in payload["messages"][0]["content"]
         assert "12-hour format with AM or PM" in payload["messages"][0]["content"]
@@ -59,13 +69,11 @@ def test_dashboard_summary_is_opt_in_bounded_and_cached(monkeypatch: MonkeyPatch
             200,
             request=httpx.Request("POST", url),
             json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": "  Storage remains healthy.  Recent activity is measured and no active issue needs attention. "
-                        }
-                    }
-                ]
+                "message": {
+                    "role": "assistant",
+                    "content": "  Storage remains healthy.  Recent activity is measured and no active issue needs attention. ",
+                },
+                "done": True,
             },
         )
 

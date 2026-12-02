@@ -103,6 +103,24 @@ test("fresh installation completes every setup stage and serves the application"
       : { signed_in: false, plan: null, login: null, limits: [], measured_at: "2030-01-01T00:00:00Z" };
     await route.fulfill({ json: body });
   });
+  // Provider model details and discovery are mocked so this UI test never reaches a live model server.
+  await page.route("**/api/settings/ai/model-info**", async (route) => {
+    const url = new URL(route.request().url());
+    const primary = url.searchParams.get("target") === "primary";
+    await route.fulfill({
+      json: {
+        model: url.searchParams.get("model"),
+        reasoning_options: primary ? ["low", "medium", "high"] : [],
+        default_reasoning: primary ? "medium" : null,
+        context_length: null,
+        context_source: primary ? "provider" : "unknown",
+        supports_tools: primary ? true : null,
+      },
+    });
+  });
+  await page.route("**/api/settings/ai/models**", async (route) => {
+    await route.fulfill({ json: { models: [] } });
+  });
   await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("codex");
   await expect(page.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
   await expect(page.locator('input[name="endpoint"][type="url"]')).toHaveCount(0);
@@ -115,18 +133,23 @@ test("fresh installation completes every setup stage and serves the application"
   await page.locator('select[name="fallback_provider"]').selectOption("ollama");
   await page.getByLabel("Fallback model", { exact: true }).fill("llama-backup");
   await page.getByLabel("Fallback endpoint").fill("http://ollama.test:11434");
-  await page.getByLabel("Fallback context window").fill("8192");
-  await page.locator('select[name="codex_reasoning_effort"]').selectOption("high");
+  await expect(page.getByLabel("Fallback context window")).toHaveCount(0);
   await expect(page.locator('input[name="fallback_model"]')).toHaveAttribute("autocomplete", "off");
   await expect(page.locator('input[name="fallback_model"]')).toHaveAttribute("data-1p-ignore", "true");
-  await page.getByRole("button", { name: "Save AI settings", exact: true }).click();
+  const saveAISettings = () => Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/settings/ai") && response.request().method() === "PUT"),
+    page.getByRole("button", { name: "Save AI settings", exact: true }).click(),
+  ]);
+  await saveAISettings();
   await expect(page.getByText("AI settings saved securely.")).toBeVisible();
+  // Reasoning appears once the saved model reports reasoning options.
+  await page.getByRole("combobox", { name: "Reasoning", exact: true }).selectOption("high");
+  await saveAISettings();
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Model", exact: true })).toHaveValue("gpt-5.4");
   await expect(page.locator('select[name="fallback_provider"]')).toHaveValue("ollama");
-  await expect(page.locator('select[name="codex_reasoning_effort"]')).toHaveValue("high");
+  await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveValue("high");
   await expect(page.getByLabel("Fallback model", { exact: true })).toHaveValue("llama-backup");
-  await expect(page.getByLabel("Fallback context window")).toHaveValue("8192");
   await page.locator(".settings-form-section").filter({ has: page.getByRole("heading", { name: "Fallback model" }) }).screenshot({ path: testInfo.outputPath("fallback-settings.png") });
   // Keep provider calls mocked throughout this UI test; it does not sign in to a live account.
   await page.getByRole("link", { name: "Storage", exact: true }).click();

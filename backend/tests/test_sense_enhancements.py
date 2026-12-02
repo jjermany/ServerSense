@@ -74,7 +74,7 @@ def test_provider_read_timeout_names_the_limit_that_fired() -> None:
     )
 
     assert "sent no response data for 120 seconds" in error
-    assert "separate from the configured 600-second maximum runtime" in error
+    assert "separate from the 600-second maximum runtime" in error
 
 
 def test_provider_connect_timeout_names_the_short_connection_limit() -> None:
@@ -84,7 +84,7 @@ def test_provider_connect_timeout_names_the_short_connection_limit() -> None:
     )
 
     assert "connect to the model provider within 10 seconds" in error
-    assert "separate from the configured 600-second maximum runtime" in error
+    assert "separate from the 600-second maximum runtime" in error
 
 
 def test_broad_change_summary_preloads_historical_sources(monkeypatch) -> None:

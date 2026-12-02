@@ -1793,6 +1793,65 @@ button {
   min-height: 42px;
   white-space: nowrap;
 }
+.settings-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+.settings-card .settings-field > label {
+  margin: 0;
+}
+.settings-field > small,
+.settings-field .model-meta {
+  color: var(--faint);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.settings-field .model-meta.is-warning {
+  color: var(--warn-text);
+}
+.settings-field .model-list-toggle {
+  justify-self: start;
+  min-height: 32px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: var(--fs-xs);
+}
+.model-capability-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.settings-card .model-capability-note .link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: var(--fs-xs);
+}
+.ai-test-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ai-test-action > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
 .codex-settings {
   display: grid;
   gap: 12px;

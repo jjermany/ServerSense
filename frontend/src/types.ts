@@ -107,3 +107,32 @@ export type StoragePoint = {
   free_bytes: number;
   projected: boolean;
 };
+export type AIProvider = "disabled" | "ollama" | "openai_compatible" | "codex";
+export type AIModelTarget = "primary" | "fallback";
+export type AIConfig = {
+  provider: string;
+  model: string;
+  endpoint: string;
+  api_key_configured: boolean;
+  reasoning_effort?: string | null;
+  fallback_provider?: string;
+  fallback_model?: string;
+  fallback_endpoint?: string;
+  fallback_api_key_configured?: boolean;
+  fallback_reasoning_effort?: string | null;
+  conversation_retention_days: number;
+  notify_long_running_jobs: boolean;
+  browser_notifications: boolean;
+  proactive_insights: boolean;
+  dashboard_summaries: boolean;
+};
+export type AIModelOption = { id: string; supports_tools?: boolean | null };
+export type AIContextSource = "dynamic" | "loaded" | "modelfile" | "model_max" | "default" | "provider" | "unknown";
+export type AIModelInfo = {
+  model: string;
+  reasoning_options: string[];
+  default_reasoning: string | null;
+  context_length: number | null;
+  context_source: AIContextSource;
+  supports_tools: boolean | null;
+};

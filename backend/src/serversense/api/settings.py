@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -12,8 +12,8 @@ from serversense.db import get_db
 from serversense.models import AIJob, Alert, Setting
 from serversense.schemas import AISettings, AlertSettings, GeneralSettingsUpdate
 from serversense.security import current_user
-from serversense.services import codex, http_requests
-from serversense.services.ai_config import read_ai_config
+from serversense.services import codex, http_requests, model_context
+from serversense.services.ai_config import public_ai_settings, read_ai_config
 from serversense.services.model_fallback import fallback_config
 from serversense.services.notifications import DELIVERY_ERRORS, provider_from_config
 from serversense.services.secrets import decrypt_secret, encrypt_secret
@@ -27,6 +27,10 @@ def _ai_headers(config: dict[str, Any]) -> dict[str, str]:
     return {"Authorization": f"Bearer {config['api_key']}"} if config.get("api_key") else {}
 
 
+_DISCOVERY_TIMEOUT = 30.0
+_TEST_TIMEOUT = 60.0
+
+
 def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
     if config.get("provider") == "disabled":
         return {"models": [], "selected_exists": False, "provider": "disabled"}
@@ -36,7 +40,7 @@ def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
     response = http_requests.get(
         f"{endpoint}/v1/models",
         headers=_ai_headers(config),
-        timeout=float(config.get("timeout_seconds", 60)),
+        timeout=_DISCOVERY_TIMEOUT,
     )
     response.raise_for_status()
     payload = response.json()
@@ -47,7 +51,8 @@ def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
             continue
         capabilities = record.get("capabilities") or []
         supports_tools = record.get("supports_tools")
-        if supports_tools is None and isinstance(capabilities, list):
+        # An absent capability list means unknown, not "no tool support".
+        if supports_tools is None and isinstance(capabilities, list) and capabilities:
             supports_tools = any(
                 str(item).lower() in {"tools", "tool_use", "function_calling"}
                 for item in capabilities
@@ -70,7 +75,7 @@ def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/ai")
 def get_ai_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
-    return read_ai_config(db)
+    return public_ai_settings(read_ai_config(db))
 
 
 @router.put("/ai")
@@ -108,7 +113,7 @@ def update_ai_settings(payload: AISettings, db: Session = Depends(get_db)) -> di
     else:
         db.add(Setting(key="ai", value=value, secret=True))
     db.commit()
-    return read_ai_config(db)
+    return public_ai_settings(read_ai_config(db))
 
 
 @router.delete("/ai/api-key")
@@ -119,7 +124,7 @@ def clear_ai_api_key(db: Session = Depends(get_db)) -> dict[str, Any]:
         value.pop("api_key_encrypted", None)
         current.value = value
         db.commit()
-    return read_ai_config(db)
+    return public_ai_settings(read_ai_config(db))
 
 
 @router.delete("/ai/fallback/api-key")
@@ -130,7 +135,7 @@ def clear_fallback_api_key(db: Session = Depends(get_db)) -> dict[str, Any]:
         value.pop("fallback_api_key_encrypted", None)
         current.value = value
         db.commit()
-    return read_ai_config(db)
+    return public_ai_settings(read_ai_config(db))
 
 
 def _target_config(db: Session, target: str) -> dict[str, Any]:
@@ -178,10 +183,81 @@ async def test_ai_settings(
             )
             raise HTTPException(502, detail) from exc
         return {"healthy": True, "detail": f"Connected to {config.get('model')} through Codex"}
-    return await asyncio.to_thread(_test_compatible_ai, config)
+    try:
+        profile = await model_context.model_profile(config, use_cache=False)
+    except ValueError as exc:
+        raise HTTPException(502, f"Model endpoint is unavailable: {type(exc).__name__}") from exc
+    endpoint = str(config.get("endpoint", "")).rstrip("/")
+    if (
+        config.get("provider") == "ollama"
+        and profile.native_chat is not False
+        and not model_context.is_v1_only(endpoint)
+    ):
+        result = await asyncio.to_thread(_test_ollama_native, config, profile)
+        if result is not None:
+            return result
+        model_context.mark_v1_only(endpoint)
+    return await asyncio.to_thread(_test_compatible_ai, config, profile)
 
 
-def _test_compatible_ai(config: dict[str, Any]) -> dict[str, Any]:
+def _context_detail(profile: model_context.ModelProfile) -> str:
+    if profile.context_length is None:
+        return ""
+    if profile.context_source in {"default", "unknown"}:
+        return f" · using a conservative {profile.context_length:,}-token context"
+    return f" · {profile.context_length:,}-token context detected"
+
+
+def _test_ollama_native(
+    config: dict[str, Any], profile: model_context.ModelProfile
+) -> dict[str, Any] | None:
+    """Test native /api/chat; return None when the endpoint lacks native routes."""
+    endpoint = str(config.get("endpoint", "")).rstrip("/")
+    ceiling = model_context.ollama_dynamic_ceiling(profile)
+    loaded = profile.context_length if profile.context_source == "loaded" else None
+    payload: dict[str, Any] = {
+        "model": config.get("model"),
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+        "stream": False,
+        "options": {
+            "num_ctx": model_context.select_num_ctx(0, ceiling=ceiling, loaded=loaded),
+            "num_predict": 16,
+            "temperature": 0,
+        },
+    }
+    if profile.thinking is not False:
+        payload["think"] = False
+    try:
+        response = http_requests.post(
+            f"{endpoint}/api/chat",
+            headers=_ai_headers(config),
+            json=payload,
+            timeout=_TEST_TIMEOUT,
+        )
+        body = response.json()
+        message = body.get("message") if isinstance(body, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("The model returned no visible test response")
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status == 405 or (status == 404 and profile.native_chat is not True):
+            return None
+        raise HTTPException(502, f"Model endpoint is unavailable: HTTP {status}") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, f"Model endpoint is unavailable: {type(exc).__name__}") from exc
+    return {
+        "healthy": True,
+        "detail": (
+            f"Connected to {config.get('model')} · context sized automatically up to "
+            f"{ceiling:,} tokens"
+        ),
+    }
+
+
+def _test_compatible_ai(
+    config: dict[str, Any], profile: model_context.ModelProfile
+) -> dict[str, Any]:
     endpoint = str(config.get("endpoint", "")).rstrip("/")
     try:
         discovery = _discover_models(config)
@@ -200,7 +276,7 @@ def _test_compatible_ai(config: dict[str, Any]) -> dict[str, Any]:
             f"{endpoint}/v1/chat/completions",
             headers=_ai_headers(config),
             json=payload,
-            timeout=float(config.get("timeout_seconds", 60)),
+            timeout=_TEST_TIMEOUT,
         )
         response.raise_for_status()
         body = response.json()
@@ -212,7 +288,42 @@ def _test_compatible_ai(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("The model returned no visible test response")
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(502, f"Model endpoint is unavailable: {type(exc).__name__}") from exc
-    return {"healthy": True, "detail": f"Connected to {config.get('model')}"}
+    return {
+        "healthy": True,
+        "detail": f"Connected to {config.get('model')}{_context_detail(profile)}",
+    }
+
+
+@router.get("/ai/model-info")
+async def ai_model_info(
+    target: Literal["primary", "fallback"] = "primary",
+    model: str | None = Query(default=None, max_length=200),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reasoning options and context for a model on the saved provider connection."""
+    config = _target_config(db, target)
+    db.commit()
+    provider = config.get("provider")
+    if provider == "disabled":
+        raise HTTPException(422, "Select and save an AI provider first.")
+    name = (model or "").strip() or str(config.get("model", "")).strip()
+    if not name:
+        raise HTTPException(422, "Select a model first.")
+    selected = config | {"model": name}
+    if provider == "codex":
+        return model_context.codex_profile(name).as_api()
+    try:
+        profile = await model_context.model_profile(selected, strict=True)
+    except (model_context.ModelProbeError, ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            502,
+            "Could not load model details from the provider. Check the saved endpoint and retry.",
+        ) from exc
+    if provider == "ollama":
+        profile = model_context.ollama_api_profile(
+            profile, str(selected.get("endpoint", "")).rstrip("/")
+        )
+    return profile.as_api()
 
 
 @router.get("/ai/models")

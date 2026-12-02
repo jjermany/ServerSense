@@ -301,127 +301,6 @@ async def test_openai_compatible_provider_streams_and_executes_read_only_tool_ca
     assert "reasoning_effort" not in calls[0]
 
 
-async def test_ollama_uses_low_reasoning_for_interactive_answers(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    calls: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        calls.append(payload)
-        return httpx.Response(
-            200,
-            stream=httpx.ByteStream(
-                _stream({"choices": [{"delta": {"content": "Visible answer."}}]})
-            ),
-        )
-
-    transport = httpx.MockTransport(handler)
-    async_client = httpx.AsyncClient
-
-    def client_factory(**kwargs: object) -> httpx.AsyncClient:
-        return async_client(transport=transport, **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
-    with SessionLocal() as db:
-        answer, _, _ = await chat(
-            db,
-            "What changed on my server today?",
-            {
-                "provider": "ollama",
-                "endpoint": "http://ollama.test:11434",
-                "model": "qwen3.5:9b",
-                "timeout_seconds": 5,
-            },
-        )
-
-    assert answer == "Visible answer."
-    assert calls[0]["reasoning_effort"] == "low"
-
-
-async def test_ollama_retries_empty_reasoning_completion_without_reasoning(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    calls: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        calls.append(payload)
-        if len(calls) == 1:
-            return httpx.Response(
-                200,
-                stream=httpx.ByteStream(
-                    _stream(
-                        {"choices": [{"delta": {"reasoning": "Hidden reasoning"}}]},
-                        {"choices": [{"delta": {}, "finish_reason": "length"}]},
-                    )
-                ),
-            )
-        return httpx.Response(
-            200,
-            stream=httpx.ByteStream(
-                _stream({"choices": [{"delta": {"content": "Recovered answer."}}]})
-            ),
-        )
-
-    transport = httpx.MockTransport(handler)
-    async_client = httpx.AsyncClient
-
-    def client_factory(**kwargs: object) -> httpx.AsyncClient:
-        return async_client(transport=transport, **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
-    with SessionLocal() as db:
-        answer, _, _ = await chat(
-            db,
-            "What changed on my server today?",
-            {
-                "provider": "ollama",
-                "endpoint": "http://ollama.test:11434",
-                "model": "qwen3.5:9b",
-                "timeout_seconds": 5,
-            },
-        )
-
-    assert answer == "Recovered answer."
-    assert [call["reasoning_effort"] for call in calls] == ["low", "none"]
-
-
-async def test_empty_length_limited_completion_is_not_saved_as_an_answer(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            stream=httpx.ByteStream(
-                _stream(
-                    {"choices": [{"delta": {"reasoning": "Hidden reasoning"}}]},
-                    {"choices": [{"delta": {}, "finish_reason": "length"}]},
-                )
-            ),
-        )
-
-    transport = httpx.MockTransport(handler)
-    async_client = httpx.AsyncClient
-
-    def client_factory(**kwargs: object) -> httpx.AsyncClient:
-        return async_client(transport=transport, **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
-    with SessionLocal() as db:
-        with pytest.raises(RuntimeError, match="response-token limit"):
-            await chat(
-                db,
-                "What changed on my server today?",
-                {
-                    "provider": "ollama",
-                    "endpoint": "http://ollama.test:11434",
-                    "model": "qwen3.5:9b",
-                    "timeout_seconds": 5,
-                },
-            )
-
-
 def test_upgrade_title_follow_up_requires_fresh_evidence_and_inherits_period() -> None:
     from serversense.services.ai import _media_window_args
 
@@ -443,48 +322,6 @@ def test_upgrade_title_follow_up_requires_fresh_evidence_and_inherits_period() -
         _required_tool(question, history + [{"role": "assistant", "content": "CPU is at 10%."}])
         is None
     )
-
-
-async def test_ollama_retries_rejected_reasoning_level_without_reasoning(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    calls: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        calls.append(payload)
-        if payload.get("reasoning_effort") == "low":
-            return httpx.Response(
-                400, json={"error": 'think value "low" is not supported for this model'}
-            )
-        return httpx.Response(
-            200,
-            stream=httpx.ByteStream(
-                _stream({"choices": [{"delta": {"content": "Answer without levels."}}]})
-            ),
-        )
-
-    transport = httpx.MockTransport(handler)
-    async_client = httpx.AsyncClient
-
-    def client_factory(**kwargs: object) -> httpx.AsyncClient:
-        return async_client(transport=transport, **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
-    with SessionLocal() as db:
-        answer, _, _ = await chat(
-            db,
-            "What changed on my server today?",
-            {
-                "provider": "ollama",
-                "endpoint": "http://ollama.test:11434",
-                "model": "qwen3.5:4b",
-                "timeout_seconds": 5,
-            },
-        )
-
-    assert answer == "Answer without levels."
-    assert [call["reasoning_effort"] for call in calls] == ["low", "none"]
 
 
 async def test_provider_http_error_keeps_a_bounded_safe_reason(
@@ -518,3 +355,86 @@ async def test_provider_http_error_keeps_a_bounded_safe_reason(
     assert message.startswith('The model endpoint returned HTTP 400: model "missing:1b" not found')
     assert "\x1b" not in message
     assert len(message) < 300
+
+
+async def test_ollama_context_overflow_reports_the_loaded_context_length(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from serversense.services.ai import ProviderContextLimitError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(
+                200, json={"models": [{"name": "qwen3.5:4b", "context_length": 4096}]}
+            )
+        return httpx.Response(
+            400,
+            json={
+                "error": "the prompt is longer than the context length currently available "
+                "to the model; shorten the prompt, adjust the context length in settings, "
+                "or use a model with a longer context length"
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async_client = httpx.AsyncClient
+
+    def client_factory(**kwargs: object) -> httpx.AsyncClient:
+        return async_client(transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    with SessionLocal() as db, pytest.raises(ProviderContextLimitError) as caught:
+        await chat(
+            db,
+            "What changed on my server today?",
+            {
+                "provider": "ollama",
+                "endpoint": "http://ollama.test:11434",
+                "model": "qwen3.5:4b",
+                "context_window": 32768,
+                "timeout_seconds": 5,
+            },
+        )
+
+    assert caught.value.loaded_context == 4096
+    message = _safe_error(caught.value)
+    assert "4,096-token context" in message
+    assert "OLLAMA_CONTEXT_LENGTH" in message
+
+
+async def test_auto_tools_fall_back_to_curated_context_when_schemas_do_not_fit(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(_stream({"choices": [{"delta": {"content": "Fits."}}]})),
+        )
+
+    transport = httpx.MockTransport(handler)
+    async_client = httpx.AsyncClient
+
+    def client_factory(**kwargs: object) -> httpx.AsyncClient:
+        return async_client(transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    with SessionLocal() as db:
+        answer, _, _ = await chat(
+            db,
+            "Why is my server slow?",
+            {
+                "provider": "openai_compatible",
+                "endpoint": "http://model.test",
+                "model": "small-context",
+                "context_window": 3072,
+                "max_output_tokens": 256,
+                "tool_calling": "auto",
+                "timeout_seconds": 5,
+            },
+        )
+
+    assert answer == "Fits."
+    assert "tools" not in calls[0]

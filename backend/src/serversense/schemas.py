@@ -62,35 +62,28 @@ class ForecastResponse(BaseModel):
     recommended_window_days: int | None
 
 
+_PROVIDER_PATTERN = "^(disabled|ollama|openai_compatible|codex)$"
+_REASONING_PATTERN = "^(default|off|on|low|medium|high)$"
+
+
 class AISettings(BaseModel):
-    provider: str = Field(default="disabled", pattern="^(disabled|ollama|openai_compatible|codex)$")
+    """User-facing SENSE choices. ServerSense manages every tuning bound itself.
+
+    Unknown fields, including tuning values sent by older clients, are ignored.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    provider: str = Field(default="disabled", pattern=_PROVIDER_PATTERN)
     model: str = Field(default="", max_length=200)
     endpoint: str = Field(default="", max_length=2000)
     api_key: str | None = Field(default=None, max_length=500)
-    context_window: int = Field(default=4096, ge=1024, le=262144)
-    temperature: float = Field(default=0.2, ge=0, le=2)
-    timeout_seconds: int = Field(default=120, ge=5, le=600)
-    max_tool_calls: int = Field(default=6, ge=1, le=12)
-    max_output_tokens: int = Field(default=512, ge=64, le=4096)
-    tool_calling: str = Field(default="auto", pattern="^(auto|native|curated_context)$")
-    codex_reasoning_effort: str = Field(default="medium", pattern="^(low|medium|high)$")
-    fallback_provider: str = Field(
-        default="disabled", pattern="^(disabled|ollama|openai_compatible|codex)$"
-    )
+    reasoning_effort: str = Field(default="default", pattern=_REASONING_PATTERN)
+    fallback_provider: str = Field(default="disabled", pattern=_PROVIDER_PATTERN)
     fallback_model: str = Field(default="", max_length=200)
     fallback_endpoint: str = Field(default="", max_length=2000)
     fallback_api_key: str | None = Field(default=None, max_length=500)
-    fallback_context_window: int = Field(default=4096, ge=1024, le=262144)
-    fallback_temperature: float = Field(default=0.2, ge=0, le=2)
-    fallback_timeout_seconds: int = Field(default=120, ge=5, le=600)
-    fallback_tool_calling: str = Field(default="auto", pattern="^(auto|native|curated_context)$")
-    fallback_codex_reasoning_effort: str = Field(default="medium", pattern="^(low|medium|high)$")
-    background_threshold_seconds: int = Field(default=30, ge=5, le=600)
-    max_runtime_seconds: int = Field(default=300, ge=30, le=3600)
-    max_concurrent_jobs: int = Field(default=1, ge=1, le=4)
-    max_queued_jobs: int = Field(default=10, ge=1, le=100)
-    max_context_chars: int = Field(default=30000, ge=12000, le=200000)
-    max_telemetry_chars: int = Field(default=20000, ge=2000, le=100000)
+    fallback_reasoning_effort: str = Field(default="default", pattern=_REASONING_PATTERN)
     conversation_retention_days: int = Field(default=30, ge=1, le=365)
     notify_long_running_jobs: bool = True
     browser_notifications: bool = False

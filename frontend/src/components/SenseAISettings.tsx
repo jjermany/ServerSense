@@ -1,0 +1,429 @@
+import { FormEvent, useState } from "react";
+import { Bot, CheckCircle2, LoaderCircle, PlugZap, RefreshCw, Save, Trash2 } from "lucide-react";
+import { api } from "../api";
+import { nonCredentialInput } from "../autofill";
+import type { AIConfig, AIModelTarget } from "../types";
+import { Card } from "./UI";
+import CodexSettings from "./CodexSettings";
+import CodexModelPicker from "./CodexModelPicker";
+import DetectedModelPicker from "./DetectedModelPicker";
+import { ActionFeedback } from "./ActionFeedback";
+import { DetectedContext, ReasoningField } from "./ModelCapabilities";
+import { useActionStatus } from "./useActionStatus";
+import { effectiveReasoning, useModelInfo, type ModelInfoState } from "./useModelInfo";
+
+type Draft = {
+  provider: string;
+  model: string;
+  endpoint: string;
+  apiKey: string;
+  reasoning: string;
+};
+
+const DISCOVERABLE = new Set(["ollama", "openai_compatible"]);
+const SETTINGS_UPDATED_EVENT = "serversense:ai-settings-updated";
+
+const primaryDraft = (config: AIConfig): Draft => ({
+  provider: config.provider || "disabled",
+  model: config.model ?? "",
+  endpoint: config.endpoint ?? "",
+  apiKey: "",
+  reasoning: config.reasoning_effort ?? "",
+});
+const fallbackDraft = (config: AIConfig): Draft => ({
+  provider: config.fallback_provider || "disabled",
+  model: config.fallback_model ?? "",
+  endpoint: config.fallback_endpoint ?? "",
+  apiKey: "",
+  reasoning: config.fallback_reasoning_effort ?? "",
+});
+
+/** What the backend currently has saved for a target; discovery, model details and tests use it. */
+const savedConnection = (config: AIConfig, target: AIModelTarget) =>
+  target === "primary"
+    ? { provider: config.provider || "disabled", endpoint: config.endpoint ?? "", keyConfigured: config.api_key_configured }
+    : {
+        provider: config.fallback_provider || "disabled",
+        endpoint: config.fallback_endpoint ?? "",
+        keyConfigured: Boolean(config.fallback_api_key_configured),
+      };
+
+const isConnectionSaved = (draft: Draft, config: AIConfig, target: AIModelTarget) => {
+  const saved = savedConnection(config, target);
+  if (draft.provider !== saved.provider) return false;
+  if (!DISCOVERABLE.has(draft.provider)) return true;
+  return draft.endpoint.trim() === saved.endpoint.trim();
+};
+
+type ConnectionFieldsProps = {
+  target: AIModelTarget;
+  config: AIConfig;
+  draft: Draft;
+  onChange: (patch: Partial<Draft>) => void;
+  info: ModelInfoState;
+  retryInfo: () => void;
+  clearKey: () => void;
+  clearPending: boolean;
+};
+
+function ConnectionFields({ target, config, draft, onChange, info, retryInfo, clearKey, clearPending }: ConnectionFieldsProps) {
+  const fallback = target === "fallback";
+  const prefix = fallback ? "fallback_" : "";
+  const idPrefix = fallback ? "ai-fallback" : "ai-primary";
+  const saved = savedConnection(config, target);
+  const connectionSaved = isConnectionSaved(draft, config, target);
+  const active = draft.provider !== "disabled";
+  const discoveryKey =
+    connectionSaved && DISCOVERABLE.has(draft.provider) && saved.endpoint.trim()
+      ? `${saved.provider}|${saved.endpoint}|${saved.keyConfigured}`
+      : null;
+
+  return (
+    <>
+      <div className="field-grid">
+        <div className="settings-field">
+          <label htmlFor={`${idPrefix}-provider`}>{fallback ? "Fallback provider" : "Provider"}</label>
+          <select
+            {...nonCredentialInput}
+            id={`${idPrefix}-provider`}
+            name={`${prefix}provider`}
+            value={draft.provider}
+            onChange={(event) => onChange({ provider: event.target.value })}
+          >
+            <option value="disabled">{fallback ? "No fallback" : "Built-in deterministic mode"}</option>
+            <option value="ollama">Ollama-compatible</option>
+            <option value="openai_compatible">OpenAI-compatible API</option>
+            <option value="codex">Codex (ChatGPT subscription)</option>
+          </select>
+        </div>
+        {active && (
+          <div className="settings-field">
+            <label htmlFor={`${idPrefix}-model`}>{fallback ? "Fallback model" : "Model"}</label>
+            {draft.provider === "codex" ? (
+              <CodexModelPicker
+                id={`${idPrefix}-model`}
+                name={`${prefix}model`}
+                value={draft.model}
+                onChange={(model) => onChange({ model })}
+              />
+            ) : (
+              <DetectedModelPicker
+                id={`${idPrefix}-model`}
+                name={`${prefix}model`}
+                target={target}
+                provider={draft.provider}
+                value={draft.model}
+                onChange={(model) => onChange({ model })}
+                savedConnectionKey={discoveryKey}
+              />
+            )}
+            <DetectedContext state={info} />
+          </div>
+        )}
+      </div>
+      {active && draft.provider !== "codex" && (
+        <div className="field-grid">
+          <div className="settings-field">
+            <label htmlFor={`${idPrefix}-endpoint`}>{fallback ? "Fallback endpoint" : "Endpoint"}</label>
+            <input
+              {...nonCredentialInput}
+              id={`${idPrefix}-endpoint`}
+              name={`${prefix}endpoint`}
+              type="url"
+              value={draft.endpoint}
+              onChange={(event) => onChange({ endpoint: event.target.value })}
+              placeholder={draft.provider === "ollama" ? "http://host.docker.internal:11434" : "https://api.example.com"}
+            />
+            <small>
+              {draft.provider === "ollama"
+                ? "Your Ollama server address, e.g. http://host.docker.internal:11434 — ServerSense sizes the context automatically."
+                : "The provider's base URL without /v1, e.g. https://api.example.com."}
+            </small>
+          </div>
+          <div className="credential-field">
+            <div className="settings-field">
+              <label htmlFor={`${idPrefix}-api-key`}>{fallback ? "Fallback API key" : "API key"}</label>
+              <input
+                {...nonCredentialInput}
+                id={`${idPrefix}-api-key`}
+                name={`${prefix}api_key`}
+                type="password"
+                value={draft.apiKey}
+                onChange={(event) => onChange({ apiKey: event.target.value })}
+                placeholder={saved.keyConfigured ? "Configured — leave blank to keep" : "Optional for local endpoints"}
+              />
+            </div>
+            {saved.keyConfigured && (
+              <button type="button" className="secondary" onClick={clearKey} disabled={clearPending}>
+                {clearPending ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}
+                {clearPending ? "Clearing…" : fallback ? "Clear saved fallback key" : "Clear saved key"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {active && (
+        <div className="field-grid">
+          <ReasoningField
+            id={`${idPrefix}-reasoning`}
+            name={`${prefix}reasoning_effort`}
+            label={fallback ? "Fallback reasoning" : "Reasoning"}
+            state={info}
+            value={draft.reasoning}
+            onChange={(reasoning) => onChange({ reasoning })}
+            onRetry={retryInfo}
+            pendingSave={!connectionSaved && draft.model.trim() !== ""}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Model details for one target, requested only for the saved connection shown on screen. */
+function useTargetModelInfo(target: AIModelTarget, draft: Draft, config: AIConfig, revision: number) {
+  const enabled = draft.provider !== "disabled" && isConnectionSaved(draft, config, target);
+  const { state, retry } = useModelInfo(target, draft.model, enabled, revision);
+  // The saved reasoning is the draft when the model offers it, otherwise the model's default.
+  const reasoning = effectiveReasoning(draft.reasoning, state.status === "ready" ? state.info : undefined);
+  return { state, retry, reasoning };
+}
+
+type Props = {
+  config: AIConfig;
+  onConfigChange: (config: AIConfig) => void;
+  hidden: boolean;
+};
+
+export default function SenseAISettings({ config, onConfigChange, hidden }: Props) {
+  const { actions, runAction } = useActionStatus();
+  const [primary, setPrimary] = useState(() => primaryDraft(config));
+  const [fallback, setFallback] = useState(() => fallbackDraft(config));
+  const [retention, setRetention] = useState(String(config.conversation_retention_days));
+  const [notifyLongJobs, setNotifyLongJobs] = useState(config.notify_long_running_jobs);
+  const [browserNotifications, setBrowserNotifications] = useState(config.browser_notifications);
+  const [proactiveInsights, setProactiveInsights] = useState(config.proactive_insights);
+  const [dashboardSummaries, setDashboardSummaries] = useState(config.dashboard_summaries);
+  const [infoRevision, setInfoRevision] = useState(0);
+  const primaryInfo = useTargetModelInfo("primary", primary, config, infoRevision);
+  const fallbackInfo = useTargetModelInfo("fallback", fallback, config, infoRevision);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (browserNotifications && "Notification" in window && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // A blocked or unsupported permission prompt must not prevent saving settings.
+      }
+    }
+    const payload: Record<string, unknown> = {
+      provider: primary.provider,
+      model: primary.model.trim(),
+      endpoint: primary.provider === "codex" ? "" : primary.endpoint.trim(),
+      reasoning_effort: primaryInfo.reasoning || null,
+      fallback_provider: fallback.provider,
+      fallback_model: fallback.model.trim(),
+      fallback_endpoint: fallback.provider === "codex" ? "" : fallback.endpoint.trim(),
+      fallback_reasoning_effort: fallbackInfo.reasoning || null,
+      conversation_retention_days: Number(retention),
+      notify_long_running_jobs: notifyLongJobs,
+      browser_notifications: browserNotifications,
+      proactive_insights: proactiveInsights,
+      dashboard_summaries: dashboardSummaries,
+    };
+    // Blank credential inputs are omitted so saved secrets are preserved.
+    if (primary.apiKey) payload.api_key = primary.apiKey;
+    if (fallback.apiKey) payload.fallback_api_key = fallback.apiKey;
+    await runAction(
+      "ai-save",
+      "Saving AI settings…",
+      async () => {
+        const updated = await api<AIConfig>("/api/settings/ai", { method: "PUT", body: JSON.stringify(payload) });
+        onConfigChange(updated);
+        setPrimary((current) => ({ ...current, apiKey: "" }));
+        setFallback((current) => ({ ...current, apiKey: "" }));
+        setInfoRevision((current) => current + 1);
+        window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT));
+        return updated;
+      },
+      "AI settings saved securely.",
+    );
+  };
+
+  const clearKey = async (target: AIModelTarget) => {
+    const fallbackTarget = target === "fallback";
+    const message = fallbackTarget
+      ? "Clear the saved fallback API key? Other AI settings will be kept."
+      : "Clear the saved AI API key? Other AI settings will be kept.";
+    if (!window.confirm(message)) return;
+    await runAction(
+      fallbackTarget ? "fallback-clear" : "ai-key-clear",
+      fallbackTarget ? "Clearing fallback key…" : "Clearing saved API key…",
+      async () => {
+        const updated = await api<AIConfig>(
+          fallbackTarget ? "/api/settings/ai/fallback/api-key" : "/api/settings/ai/api-key",
+          { method: "DELETE" },
+        );
+        onConfigChange(updated);
+        return updated;
+      },
+      fallbackTarget ? "Saved fallback API key cleared." : "Saved AI API key cleared.",
+    );
+  };
+
+  const testConnection = async (target: AIModelTarget) => {
+    await runAction(
+      target === "fallback" ? "fallback-test" : "ai-test",
+      target === "fallback" ? "Testing fallback…" : "Testing model connection…",
+      () =>
+        api<{ detail: string }>(
+          target === "fallback" ? "/api/settings/ai/test?target=fallback" : "/api/settings/ai/test",
+          { method: "POST" },
+        ),
+      (result) => result.detail,
+    );
+  };
+
+  const testButton = (target: AIModelTarget) => {
+    const key = target === "fallback" ? "fallback-test" : "ai-test";
+    const pending = actions[key]?.phase === "pending";
+    return (
+      <div className="ai-test-action">
+        <button type="button" className="secondary" onClick={() => void testConnection(target)} disabled={pending}>
+          {pending ? <LoaderCircle className="spin" size={16} /> : <PlugZap size={16} />}
+          {pending ? "Testing…" : target === "fallback" ? "Test fallback connection" : "Test connection"}
+        </button>
+        <ActionFeedback status={actions[key]} />
+      </div>
+    );
+  };
+
+  const savePending = actions["ai-save"]?.phase === "pending";
+  return (
+    <Card className="settings-card" hidden={hidden} aria-label="SENSE AI settings">
+      <span id="ai" />
+      <div className="settings-title">
+        <span>
+          <Bot />
+        </span>
+        <div>
+          <h2>SENSE AI</h2>
+          <p>
+            Choose the model that powers SENSE. ServerSense detects the model's context size and manages
+            tokens and timeouts for you. Monitoring and deterministic insights work without a model.
+          </p>
+        </div>
+      </div>
+      <form {...nonCredentialInput} className="settings-form" onSubmit={(event) => void submit(event)}>
+        <nav className="settings-subnav" aria-label="SENSE AI controls">
+          <a href="#ai-connection">Connection</a>
+          <a href="#ai-fallback">Fallback</a>
+          <a href="#ai-features">Features</a>
+        </nav>
+        <section id="ai-connection" className="settings-form-section">
+          <div className="settings-section-heading">
+            <div><span>01</span><h3>Model connection</h3></div>
+            <p>Select the provider and model SENSE should use. Save before testing.</p>
+          </div>
+          <ConnectionFields
+            target="primary"
+            config={config}
+            draft={primary}
+            onChange={(patch) => setPrimary((current) => ({ ...current, ...patch }))}
+            info={primaryInfo.state}
+            retryInfo={primaryInfo.retry}
+            clearKey={() => void clearKey("primary")}
+            clearPending={actions["ai-key-clear"]?.phase === "pending"}
+          />
+          {primary.provider === "disabled" ? (
+            <p className="model-capability-note">
+              SENSE answers current-telemetry questions deterministically. Choose a provider to enable AI answers.
+            </p>
+          ) : (
+            testButton("primary")
+          )}
+          <ActionFeedback status={actions["ai-key-clear"]} />
+        </section>
+
+        <section id="ai-fallback" className="settings-form-section">
+          <div className="settings-section-heading">
+            <div><span>02</span><h3>Fallback model</h3></div>
+            <p>
+              Tried once if the primary provider is unavailable, rate limited, or out of allowance. Both attempts share
+              the same job limits. Save before testing.
+            </p>
+          </div>
+          <ConnectionFields
+            target="fallback"
+            config={config}
+            draft={fallback}
+            onChange={(patch) => setFallback((current) => ({ ...current, ...patch }))}
+            info={fallbackInfo.state}
+            retryInfo={fallbackInfo.retry}
+            clearKey={() => void clearKey("fallback")}
+            clearPending={actions["fallback-clear"]?.phase === "pending"}
+          />
+          {fallback.provider !== "disabled" && testButton("fallback")}
+          <ActionFeedback status={actions["fallback-clear"]} />
+        </section>
+        {(primary.provider === "codex" || fallback.provider === "codex") && <CodexSettings />}
+
+        <section id="ai-features" className="settings-form-section">
+          <div className="settings-section-heading">
+            <div><span>03</span><h3>Features</h3></div>
+            <p>Optional AI features run separately from deterministic monitoring.</p>
+          </div>
+          <div className="settings-toggle-grid">
+            <label className="check">
+              <input {...nonCredentialInput} name="proactive_insights" type="checkbox" checked={proactiveInsights} onChange={(event) => setProactiveInsights(event.target.checked)} />
+              <span><b>Explain new alerts with SENSE</b><small>Request a model explanation after deterministic alerts are safely recorded.</small></span>
+            </label>
+            <label className="check">
+              <input {...nonCredentialInput} name="dashboard_summaries" type="checkbox" checked={dashboardSummaries} onChange={(event) => setDashboardSummaries(event.target.checked)} />
+              <span><b>Add a cached AI dashboard summary</b><small>First attempt occurs within about five minutes. It needs a configured model and one storage sample.</small></span>
+            </label>
+            <label className="check">
+              <input {...nonCredentialInput} name="notify_long_running_jobs" type="checkbox" checked={notifyLongJobs} onChange={(event) => setNotifyLongJobs(event.target.checked)} />
+              <span><b>Long-running job notifications</b><small>Notify by default when a long SENSE request finishes.</small></span>
+            </label>
+            <label className="check">
+              <input {...nonCredentialInput} name="browser_notifications" type="checkbox" checked={browserNotifications} onChange={(event) => setBrowserNotifications(event.target.checked)} />
+              <span><b>Browser notifications</b><small>Allow eligible completed jobs to show a system notification.</small></span>
+            </label>
+          </div>
+          <div className="field-grid">
+            <div className="settings-field">
+              <label htmlFor="ai-retention">Conversation retention (days)</label>
+              <input {...nonCredentialInput} id="ai-retention" name="conversation_retention_days" type="number" min="1" max="365" required value={retention} onChange={(event) => setRetention(event.target.value)} />
+              <small>Older conversations and their messages are removed automatically.</small>
+            </div>
+          </div>
+          <div className="summary-timing-note">
+            <RefreshCw size={16} />
+            <p><b>Summary timing</b><span>Refreshes every six hours, or after new alert/media activity once the prior summary is at least 15 minutes old. Cached summaries are shown for up to 12 hours. Use Refresh on the dashboard to bypass the schedule or retry cooldown. Interactive SENSE requests take priority.</span></p>
+          </div>
+        </section>
+        <div className="permission-box">
+          <CheckCircle2 />
+          <div>
+            <b>Read-only policy enforced</b>
+            <p>
+              SENSE can query ServerSense’s allowlisted telemetry tools. It cannot execute shell commands, change
+              Docker, delete files, or modify Unraid.
+            </p>
+          </div>
+        </div>
+        <div className="form-feedback">
+          <ActionFeedback status={actions["ai-save"]} />
+        </div>
+        <div className="form-actions">
+          <button className="primary" disabled={savePending}>
+            {savePending ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
+            {savePending ? "Saving…" : "Save AI settings"}
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}

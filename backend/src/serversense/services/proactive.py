@@ -7,7 +7,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from serversense.models import Alert, Event
-from serversense.services import codex, http_requests
+from serversense.services import codex, http_requests, model_context
 from serversense.services.model_fallback import complete_with_fallback
 from serversense.services.timezones import local_time, time_zone_details
 from serversense.services.urls import validate_http_url
@@ -83,11 +83,26 @@ def explain_alerts(db: Session, alerts: Sequence[Alert], config: dict[str, Any])
             float(selected.get("timeout_seconds", 60)),
             float(selected.get("max_runtime_seconds", 300)),
         )
+        request_limits = httpx.Timeout(request_timeout, connect=min(10.0, request_timeout))
+        if selected_provider == "ollama":
+            # Native chat sizes num_ctx for the facts instead of relying on Ollama's
+            # small default context; v1-only servers fall back to /v1 below.
+            handled, native_content = model_context.ollama_native_complete(
+                selected_endpoint,
+                str(selected["model"]),
+                selected_payload["messages"],
+                headers=selected_headers,
+                max_tokens=int(selected_payload["max_tokens"]),
+                temperature=float(selected_payload["temperature"]),
+                timeout=request_limits,
+            )
+            if handled:
+                return native_content
         response = http_requests.post(
             f"{selected_endpoint}/v1/chat/completions",
             headers=selected_headers,
             json=selected_payload,
-            timeout=httpx.Timeout(request_timeout, connect=min(10.0, request_timeout)),
+            timeout=request_limits,
         )
         response.raise_for_status()
         return response.json()["choices"][0]["message"].get("content")
