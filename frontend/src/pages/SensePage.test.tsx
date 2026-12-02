@@ -427,4 +427,219 @@ describe("SENSE requests", () => {
     );
     expect(await screen.findByText("What would you like to understand?")).toBeInTheDocument();
   });
+
+  it("follows the durable job when the live stream ends without a result", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    let submitted = false;
+    let completed = false;
+    const job = {
+      id: "eof-job",
+      conversation_id: 9,
+      user_message_id: 90,
+      model: "test-model",
+      partial_response: "",
+      backgrounded: true,
+      notify_on_completion: true,
+    };
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/jobs") {
+        if (!submitted) return Promise.resolve([]);
+        return Promise.resolve([{ ...job, status: completed ? "completed" : "analyzing" }]);
+      }
+      if (path === "/api/ai/conversations/9") {
+        return Promise.resolve({
+          id: 9,
+          messages: [
+            { id: 90, role: "user", content: "What changed on my server today?", source: "user" },
+            { id: 91, role: "assistant", content: "Durable answer loaded.", source: "sense_ai" },
+          ],
+        });
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+    const encoder = new TextEncoder();
+    vi.stubGlobal("fetch", vi.fn(() => {
+      submitted = true;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            'event: status\ndata: {"message":"Analyzing","request_id":"eof-job","conversation_id":9,"status":"analyzing"}\n\n',
+          ));
+          controller.close();
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    }));
+
+    render(<SensePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "What changed on my server today?" }));
+
+    expect(await screen.findByText(/live response connection was interrupted/)).toBeInTheDocument();
+    expect(screen.queryByText(/I couldn't complete that request/)).not.toBeInTheDocument();
+    completed = true;
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("Durable answer loaded.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("SENSE AI is still working.")).not.toBeInTheDocument());
+    visibility.mockRestore();
+  });
+
+  it("loads a finished background job into the open conversation after returning to the page", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    let completed = false;
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/conversations") {
+        return Promise.resolve([{ id: 5, title: "Disk review", updated_at: "2026-09-04T12:00:00Z" }]);
+      }
+      if (path === "/api/ai/conversations/5") {
+        return Promise.resolve({
+          id: 5,
+          messages: completed
+            ? [
+              { id: 50, role: "user", content: "Review my disks", source: "user" },
+              { id: 51, role: "assistant", content: "Background answer arrived.", source: "sense_ai" },
+            ]
+            : [{ id: 50, role: "user", content: "Review my disks", source: "user" }],
+        });
+      }
+      if (path === "/api/ai/jobs") {
+        return Promise.resolve([{
+          id: "background-job",
+          conversation_id: 5,
+          user_message_id: 50,
+          status: completed ? "completed" : "analyzing",
+          model: "test-model",
+          partial_response: "",
+          backgrounded: true,
+          notify_on_completion: true,
+        }]);
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Disk review/i }));
+    expect(await screen.findByText(/SENSE AI · analyzing/)).toBeInTheDocument();
+    completed = true;
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("Background answer arrived.")).toBeInTheDocument();
+    visibility.mockRestore();
+  });
+
+  it("ignores a slower response for a conversation the user already left", async () => {
+    let releaseFirst: (value: unknown) => void = () => undefined;
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/conversations") {
+        return Promise.resolve([
+          { id: 1, title: "First chat", updated_at: "2026-09-04T12:00:00Z" },
+          { id: 2, title: "Second chat", updated_at: "2026-09-04T12:00:00Z" },
+        ]);
+      }
+      if (path === "/api/ai/conversations/1") {
+        return new Promise((resolve) => { releaseFirst = resolve; });
+      }
+      if (path === "/api/ai/conversations/2") {
+        return Promise.resolve({ id: 2, messages: [{ id: 20, role: "user", content: "Second question" }] });
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^First chat/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Second chat/i }));
+    expect(await screen.findByText("Second question")).toBeInTheDocument();
+    releaseFirst({ id: 1, messages: [{ id: 10, role: "user", content: "First question" }] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("First question")).not.toBeInTheDocument();
+    expect(screen.getByText("Second question")).toBeInTheDocument();
+  });
+
+  it("ignores a stale conversation list that resolves after a newer search", async () => {
+    let releaseInitial: (value: unknown) => void = () => undefined;
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/conversations") {
+        return new Promise((resolve) => { releaseInitial = resolve; });
+      }
+      if (path === "/api/ai/conversations?q=disk") {
+        return Promise.resolve([{ id: 3, title: "Disk match", updated_at: "2026-09-04T12:00:00Z" }]);
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+    fireEvent.change(screen.getByLabelText("Search conversations"), { target: { value: "disk" } });
+    expect(await screen.findByText("Disk match")).toBeInTheDocument();
+    releaseInitial([{ id: 4, title: "Unfiltered chat", updated_at: "2026-09-04T12:00:00Z" }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("Unfiltered chat")).not.toBeInTheDocument();
+  });
+
+  it("detaches the live stream on unmount without cancelling the durable job", async () => {
+    let requestSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn((_path: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal;
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            'event: activity\ndata: {"message":"Queued","request_id":"keep-job","conversation_id":3}\n\n',
+          ));
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const view = render(<SensePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Which disk is hottest?" }));
+    await screen.findByRole("button", { name: "Stop response" });
+    view.unmount();
+    expect(requestSignal?.aborted).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/ai/requests/"),
+      expect.anything(),
+    );
+    expect(api).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/ai/requests/"),
+      expect.anything(),
+    );
+  });
+
+  it("shows an inline error when retrying a failed job is rejected", async () => {
+    vi.mocked(api).mockImplementation((path, options) => {
+      if (path === "/api/ai/jobs/failed-job/retry" && options?.method === "POST") {
+        return Promise.reject(new Error("Retry limit reached"));
+      }
+      if (path === "/api/ai/conversations") {
+        return Promise.resolve([{ id: 7, title: "Server changes", updated_at: "2026-09-04T12:00:00Z" }]);
+      }
+      if (path === "/api/ai/conversations/7") {
+        return Promise.resolve({ id: 7, messages: [{ id: 42, role: "user", content: "What changed?" }] });
+      }
+      if (path === "/api/ai/jobs") {
+        return Promise.resolve([{
+          id: "failed-job",
+          conversation_id: 7,
+          user_message_id: 42,
+          status: "failed",
+          model: "test-model",
+          partial_response: "",
+          backgrounded: false,
+          notify_on_completion: true,
+          error: "The provider timed out.",
+        }]);
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Server changes/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retry limit reached");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
 });

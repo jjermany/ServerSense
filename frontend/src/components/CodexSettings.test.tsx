@@ -48,4 +48,18 @@ describe("Codex account settings", () => {
     await screen.findByText("ChatGPT is not connected.");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+  it("applies a manual refresh that starts while an earlier account load is in flight", async () => {
+    let releaseInitial: (value: unknown) => void = () => undefined;
+    let calls = 0;
+    vi.mocked(api).mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) return new Promise((resolve) => { releaseInitial = resolve; });
+      return Promise.resolve({ ...disconnected, signed_in: true, plan: "pro" });
+    });
+    render(<CodexSettings />);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh account and usage" }));
+    releaseInitial(disconnected);
+    expect(await screen.findByText("ChatGPT connected (pro)")).toBeVisible();
+  });
 });

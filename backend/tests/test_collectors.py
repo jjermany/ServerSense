@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
+import requests
 from docker.errors import DockerException
 from pytest import LogCaptureFixture, MonkeyPatch
 
@@ -22,6 +23,44 @@ def test_docker_client_is_closed_when_inventory_collection_fails(monkeypatch: Mo
     monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
     collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
     assert collector._docker_containers() == []
+    client.close.assert_called_once()
+
+
+def test_docker_transport_failure_during_list_is_contained_and_closes_client(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = Mock()
+    client.containers.list.side_effect = requests.exceptions.ReadTimeout("socket stalled")
+    monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
+    collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
+    assert collector._docker_containers() == []
+    client.close.assert_called_once()
+
+
+def test_container_stats_timeout_degrades_only_that_container(monkeypatch: MonkeyPatch) -> None:
+    def container(name: str, stats_error: Exception | None) -> Mock:
+        item = Mock()
+        item.short_id = name
+        item.name = name
+        item.status = "running"
+        item.attrs = {"State": {"Running": True, "Status": "running"}, "Config": {}}
+        if stats_error is not None:
+            item.stats.side_effect = stats_error
+        else:
+            item.stats.return_value = {"memory_stats": {"usage": 2048}}
+        return item
+
+    client = Mock()
+    client.containers.list.return_value = [
+        container("stalled", requests.exceptions.ConnectionError("reset")),
+        container("healthy", None),
+    ]
+    monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
+    collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
+    result = {item["container_id"]: item for item in collector._docker_containers()}
+    assert set(result) == {"stalled", "healthy"}
+    assert result["stalled"]["memory_bytes"] is None
+    assert result["healthy"]["memory_bytes"] == 2048
     client.close.assert_called_once()
 
 

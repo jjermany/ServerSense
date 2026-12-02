@@ -22,8 +22,30 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
   const [monitoringConnected, setMonitoringConnected] = useState<boolean | null>(null)
   const [senseUnread, setSenseUnread] = useState(0)
   const [senseConfig, setSenseConfig] = useState<SenseConfig | null>(null)
+  const [serverName, setServerName] = useState('')
+  const firstNavLink = useRef<HTMLAnchorElement | null>(null)
+  const openButton = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    let active = true
+    void api<{ server_name?: string }>('/api/settings/general')
+      .then((general) => { if (active) setServerName(general?.server_name?.trim() ?? '') })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    firstNavLink.current?.focus()
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      openButton.current?.focus()
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [open])
   const browserNotices = useRef(false)
   const lastNoticeId = useRef<number | null>(null)
+  const noticesInitialized = useRef(false)
   useEffect(() => {
     let active = true
     const renewActivity = () => {
@@ -62,10 +84,11 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
           if (!active) return
           setSenseUnread(result?.unread ?? 0)
           const newest = result?.items?.[0]
-          if (lastNoticeId.current != null && newest?.id > lastNoticeId.current && browserNotices.current && !(viewingSense.current && document.visibilityState === 'visible') && 'Notification' in window && Notification.permission === 'granted') {
+          if (noticesInitialized.current && newest && newest.id > (lastNoticeId.current ?? 0) && browserNotices.current && !(viewingSense.current && document.visibilityState === 'visible') && 'Notification' in window && Notification.permission === 'granted') {
             new Notification(newest.title, { body: newest.preview })
           }
           if (newest) lastNoticeId.current = newest.id
+          noticesInitialized.current = true
         })
         .catch(() => undefined)
     }
@@ -90,16 +113,22 @@ export default function Layout({ onLogout }: { onLogout: () => void }) {
         ? { title: 'SENSE available', detail: 'AI model not configured' }
         : { title: 'SENSE available', detail: 'Checking AI configuration…' }
   const logout = async () => {
-    await api('/api/auth/logout', { method: 'POST' })
-    clearLiveQueryCache()
-    onLogout()
+    try {
+      await api('/api/auth/logout', { method: 'POST' })
+    } catch {
+      // The local session view is cleared even if the server is unreachable.
+    } finally {
+      clearLiveQueryCache()
+      onLogout()
+    }
   }
   return <div className="app-shell">
     <aside className={open ? 'sidebar open' : 'sidebar'}>
       <div className="sidebar-head"><Brand /><button className="icon-button mobile-only" onClick={() => setOpen(false)} aria-label="Close navigation"><X /></button></div>
-      <nav>{links.map(([to, label, Icon]) => <NavLink key={to} to={to} end={to === '/'} onClick={() => setOpen(false)}><Icon size={18} />{label}{label === 'Ask SENSE' && (senseUnread ? <span className="sense-unread">{senseUnread}</span> : <span className="ai-dot" />)}</NavLink>)}</nav>
+      <nav>{links.map(([to, label, Icon], index) => <NavLink key={to} ref={index === 0 ? firstNavLink : undefined} to={to} end={to === '/'} onClick={() => setOpen(false)}><Icon size={18} />{label}{label === 'Ask SENSE' && (senseUnread ? <span className="sense-unread">{senseUnread}</span> : <span className="ai-dot" />)}</NavLink>)}</nav>
       <div className="sidebar-foot"><div className="sense-status"><span className="status-dot good"/><div><strong>{senseStatus.title}</strong><small title={senseStatus.detail}>{senseStatus.detail}</small></div></div><button className="logout" onClick={logout}><LogOut size={17}/> Sign out</button></div>
     </aside>
-    <main><header className="topbar"><button className="icon-button mobile-only" onClick={() => setOpen(true)} aria-label="Open navigation"><Menu /></button><div><span className="eyebrow">SERVER INTELLIGENCE</span><strong>All systems observed</strong></div><span className={monitoringConnected === false ? "live offline" : "live"} aria-live="polite"><i/> {monitoringConnected == null ? "Checking monitoring" : monitoringConnected ? "Monitoring active" : "Connection interrupted"}</span></header><Outlet /></main>
+    {open && <button type="button" className="sidebar-backdrop mobile-only" aria-hidden="true" tabIndex={-1} onClick={() => setOpen(false)} />}
+    <main><header className="topbar"><button ref={openButton} className="icon-button mobile-only" onClick={() => setOpen(true)} aria-label="Open navigation" aria-expanded={open}><Menu /></button><div><span className="eyebrow">SERVER INTELLIGENCE</span><strong>{serverName || 'ServerSense'}</strong></div><span className={monitoringConnected === false ? "live offline" : "live"} aria-live="polite"><i/> {monitoringConnected == null ? "Checking monitoring" : monitoringConnected ? "Monitoring active" : "Connection interrupted"}</span></header><Outlet /></main>
   </div>
 }

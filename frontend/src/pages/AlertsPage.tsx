@@ -1,4 +1,5 @@
 import { AlertTriangle, Check, Info, X } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import type { Alert } from "../types";
@@ -8,16 +9,35 @@ import { useTimeZone } from "../timeZoneContext";
 import { useLiveQuery } from "../hooks/useLiveQuery";
 export default function AlertsPage() {
   const { timeZone } = useTimeZone();
-  const { data: rows = [], error, refresh, setData } =
-    useLiveQuery<Alert[]>("/api/alerts");
-  const ack = async (id: number) => {
-    await api(`/api/alerts/${id}/acknowledge`, { method: "POST" });
-    refresh();
+  const { data, error, refresh, setData } = useLiveQuery<Alert[]>("/api/alerts");
+  const rows = data ?? [];
+  const [pending, setPending] = useState<Set<number>>(() => new Set());
+  const [actionError, setActionError] = useState("");
+  const runAction = async (id: number, action: () => Promise<void>, failure: string) => {
+    setPending((current) => new Set(current).add(id));
+    setActionError("");
+    try {
+      await action();
+    } catch (reason) {
+      setActionError(reason instanceof Error && reason.message ? reason.message : failure);
+    } finally {
+      setPending((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    }
   };
-  const dismiss = async (id: number) => {
-    await api(`/api/alerts/${id}/dismiss`, { method: "POST" });
-    setData((current) => current?.filter((row) => row.id !== id));
-  };
+  const ack = (id: number) =>
+    runAction(id, async () => {
+      await api(`/api/alerts/${id}/acknowledge`, { method: "POST" });
+      refresh();
+    }, "Could not acknowledge the alert. Please retry.");
+  const dismiss = (id: number) =>
+    runAction(id, async () => {
+      await api(`/api/alerts/${id}/dismiss`, { method: "POST" });
+      setData((current) => current?.filter((row) => row.id !== id));
+    }, "Could not dismiss the alert. Please retry.");
   return (
     <div className="page">
       <PageHeader eyebrow="EVENTS & NOTIFICATIONS" title="Alerts">
@@ -25,7 +45,8 @@ export default function AlertsPage() {
           Alert settings
         </Link>
       </PageHeader>
-      {error && <div className="form-error">{error}</div>}
+      {error && <div className="form-error" role="alert">{error} <button type="button" className="secondary" onClick={refresh}>Retry</button></div>}
+      {actionError && <div className="form-error" role="alert">{actionError}</div>}
       <Card className="alerts-page">
         {rows.length ? (
           rows.map((row) => (
@@ -41,7 +62,7 @@ export default function AlertsPage() {
               </div>
               <div className="alert-actions">
                 {row.active && !row.acknowledged_at && (
-                  <button className="secondary" onClick={() => ack(row.id)}>
+                  <button className="secondary" disabled={pending.has(row.id)} onClick={() => void ack(row.id)}>
                     <Check size={15} />
                     Acknowledge
                   </button>
@@ -49,7 +70,7 @@ export default function AlertsPage() {
                 {row.acknowledged_at && (
                   <small>Acknowledged {formatDateTime(row.acknowledged_at, timeZone)}</small>
                 )}
-                <button className="secondary" onClick={() => dismiss(row.id)}>
+                <button className="secondary" disabled={pending.has(row.id)} onClick={() => void dismiss(row.id)}>
                   <X size={15} />
                   Dismiss
                 </button>
@@ -57,7 +78,7 @@ export default function AlertsPage() {
             </article>
           ))
         ) : (
-          <Empty>No alerts have been recorded.</Empty>
+          <Empty>{data === undefined ? (error ? "Alerts could not be loaded." : "Loading alerts…") : "No alerts have been recorded."}</Empty>
         )}
       </Card>
     </div>

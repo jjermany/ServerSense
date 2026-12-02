@@ -314,7 +314,11 @@ export default function SettingsPage() {
     const form = new FormData(formElement);
     const raw = Object.fromEntries(form);
     if (form.get("browser_notifications") === "on" && "Notification" in window && Notification.permission === "default") {
-      await Notification.requestPermission();
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // A blocked or unsupported permission prompt must not prevent saving settings.
+      }
     }
     await runAction(
       "ai-save",
@@ -524,6 +528,11 @@ export default function SettingsPage() {
         );
         await refreshIntegrations();
         if (!integrationId) formElement.reset();
+        else {
+          // Never leave a submitted credential sitting in the form after saving.
+          const apiKey = formElement.elements.namedItem("api_key");
+          if (apiKey instanceof HTMLInputElement) apiKey.value = "";
+        }
         return result;
       },
       integrationId ? "Media manager saved." : "Media manager added.",

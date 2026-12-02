@@ -118,7 +118,7 @@ describe("dashboard", () => {
       }
       return Promise.resolve(path === "/api/dashboard" ? { ...dashboard, summary_status: status } : history);
     });
-    render(<DashboardPage />);
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>);
     const refresh = await screen.findByRole("button", { name: "Refresh dashboard summary" });
     expect(screen.getByText(/Next automatic retry:.*1:00 PM/)).toBeVisible();
     expect(screen.getByText(/Dashboard facts exceeded a context limit/)).toBeVisible();
@@ -148,7 +148,7 @@ describe("dashboard", () => {
         status: "pending", message: "No current summary is available.", can_refresh: true,
       } } : history);
     });
-    render(<DashboardPage />);
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "Refresh dashboard summary" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Refresh unavailable");
     expect(screen.getByRole("button", { name: "Refresh dashboard summary" })).toBeEnabled();
@@ -173,7 +173,7 @@ describe("dashboard", () => {
       });
     });
 
-    render(<DashboardPage />);
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>);
     await act(async () => undefined);
     expect(screen.getByText("12.0% CPU")).toBeVisible();
 
@@ -184,7 +184,7 @@ describe("dashboard", () => {
   });
 
   it("renders measured demo telemetry without detectable accessibility violations", async () => {
-    const { container } = render(<DashboardPage />);
+    const { container } = render(<MemoryRouter><DashboardPage /></MemoryRouter>);
 
     await waitFor(() =>
       expect(screen.getByText("Storage trajectory")).toBeInTheDocument(),
@@ -212,7 +212,7 @@ describe("dashboard", () => {
       ),
     );
 
-    render(<DashboardPage />);
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>);
 
     expect(await screen.findByText("-0.8 TB / day")).toBeVisible();
     expect(screen.queryByText(/\+-/)).not.toBeInTheDocument();
@@ -241,7 +241,7 @@ describe("dashboard", () => {
       ),
     );
 
-    render(<DashboardPage />);
+    render(<MemoryRouter><DashboardPage /></MemoryRouter>);
 
     expect(await screen.findByText("Current server summary")).toBeVisible();
     expect(screen.getByText("Storage trajectory")).toBeVisible();

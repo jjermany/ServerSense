@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { api, ApiError } from "./api";
+import { api, ApiError, SESSION_EXPIRED_EVENT } from "./api";
+import { clearLiveQueryCache } from "./hooks/useLiveQuery";
 import ChunkErrorBoundary from "./components/ChunkErrorBoundary";
 import Layout from "./components/Layout";
 import AuthPage from "./pages/AuthPage";
@@ -26,13 +27,22 @@ export default function App() {
     // Once the freshly-reloaded build has had time to load its chunks
     // without a repeat failure, drop the retry marker so a genuinely new
     // stale-build error later can trigger another automatic reload.
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has("_ssretry")) return;
+    if (!new URL(window.location.href).searchParams.has("_ssretry")) return;
     const timer = window.setTimeout(() => {
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has("_ssretry")) return;
       url.searchParams.delete("_ssretry");
       window.history.replaceState(null, "", url.toString());
     }, 4_000);
     return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    const expire = () => {
+      clearLiveQueryCache();
+      setAuth((current) => (current === "authenticated" ? "login" : current));
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, expire);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, expire);
   }, []);
   useEffect(() => {
     let active = true;

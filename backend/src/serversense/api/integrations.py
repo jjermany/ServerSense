@@ -106,6 +106,9 @@ def update_integration(
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if previous_url != item.config.get("url"):
+        # A different server has unrelated external IDs and history; never mix them.
+        db.execute(delete(MediaActivity).where(MediaActivity.integration_id == item.id))
+        db.execute(delete(MediaSchedule).where(MediaSchedule.integration_id == item.id))
         clear_inventory(db, item.id)
         item.config = {
             key: value for key, value in item.config.items() if not key.startswith("inventory_")

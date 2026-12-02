@@ -130,3 +130,16 @@ Interactive Codex reasoning is configurable as low, medium (default), or high fo
 - [x] SENSE completion notifications require the configured background threshold (30 seconds by default). Visible answers automatically dismiss their matching unread notifications; browser popups are suppressed while SENSE is visible.
 
 - [x] SENSE suppresses in-app and external completion notifications while the specific job has an authenticated visible-viewer lease. Browser presence renews every five seconds, expires after fifteen seconds, and clears on hide/navigation without changing notification preferences.
+
+### Reliability and safety fixes
+
+- [x] Alerts resolve when a current measurement shows the condition cleared; missing telemetry never resolves; recurrence after resolution (including after dismissal) creates a new alert and notification; zero-capacity samples never create low-space alerts.
+- [x] Deterministic alert notifications are dispatched before optional SENSE explanations.
+- [x] Monitoring, retention cleanup, interrupted-job reconciliation and SENSE job scheduling survive failed iterations with safe logging and backoff; large cleanup deletes are chunked below SQLite's parameter limit.
+- [x] SENSE completion notifications are delivered off the event loop with a dedicated session; job cancellation from sync routes is thread-safe.
+- [x] Queued jobs never send a live credential to a provider endpoint that changed after queueing (primary and fallback checked independently).
+- [x] Retries respect the queue limit and cannot supersede the same attempt twice.
+- [x] Changing an integration URL discards its stored media history and calendar rows.
+- [x] Docker SDK transport timeouts/connection errors degrade one container's stats or the inventory instead of aborting collection.
+- [x] session-expiry return to sign-in, resilient sign-out, longer bounded timeouts for slow admin actions, path-scoped live queries, retrying timezone load, and loading/empty/retry states on Alerts, Docker and Dashboard
+- [x] global visible focus, accessible mobile drawer (hidden from tab order, Escape/backdrop close), reduced-motion support, larger touch targets, neutral status tone for transitional container states

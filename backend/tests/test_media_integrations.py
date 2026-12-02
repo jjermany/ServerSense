@@ -570,3 +570,93 @@ def test_integration_test_does_not_follow_redirects(
     response = authenticated_client.post(f"/api/integrations/{created['id']}/test")
     assert response.status_code == 200
     assert response.json()["detail"] == "Connected to Sonarr 4.0."
+
+
+def test_integration_url_change_discards_history_from_the_previous_server(
+    authenticated_client: TestClient,
+) -> None:
+    created = authenticated_client.post(
+        "/api/integrations",
+        json={
+            "provider": "sonarr",
+            "name": "Moved Sonarr",
+            "url": "http://sonarr-old:8989",
+            "api_key": "moved-secret",
+            "enabled": True,
+        },
+    )
+    assert created.status_code == 201
+    integration_id = created.json()["id"]
+    now = datetime.now(UTC)
+    with SessionLocal() as db:
+        item = db.get(Integration, integration_id)
+        assert item is not None
+        item.config = dict(item.config) | {"last_collected_at": now.isoformat()}
+        db.add(
+            MediaActivity(
+                integration_id=integration_id,
+                external_id="1",
+                occurred_at=now,
+                provider="sonarr",
+                instance_name="Moved Sonarr",
+                event_type="imported",
+                media_type="episode",
+                title="Old server episode",
+            )
+        )
+        db.add(
+            MediaSchedule(
+                integration_id=integration_id,
+                external_id="1",
+                scheduled_at=now + timedelta(days=1),
+                provider="sonarr",
+                instance_name="Moved Sonarr",
+                media_type="episode",
+                title="Old server upcoming",
+                release_type="airing",
+            )
+        )
+        db.commit()
+
+    renamed_only = authenticated_client.put(
+        f"/api/integrations/{integration_id}",
+        json={
+            "provider": "sonarr",
+            "name": "Moved Sonarr TV",
+            "url": "http://sonarr-old:8989",
+            "enabled": True,
+        },
+    )
+    assert renamed_only.status_code == 200
+    with SessionLocal() as db:
+        assert db.scalar(
+            select(MediaActivity.id).where(MediaActivity.integration_id == integration_id)
+        )
+
+    moved = authenticated_client.put(
+        f"/api/integrations/{integration_id}",
+        json={
+            "provider": "sonarr",
+            "name": "Moved Sonarr TV",
+            "url": "http://sonarr-new:8989",
+            "enabled": True,
+        },
+    )
+    assert moved.status_code == 200
+    with SessionLocal() as db:
+        item = db.get(Integration, integration_id)
+        assert item is not None
+        assert "last_collected_at" not in item.config
+        assert (
+            db.scalar(
+                select(MediaActivity.id).where(MediaActivity.integration_id == integration_id)
+            )
+            is None
+        )
+        assert (
+            db.scalar(
+                select(MediaSchedule.id).where(MediaSchedule.integration_id == integration_id)
+            )
+            is None
+        )
+    authenticated_client.delete(f"/api/integrations/{integration_id}")

@@ -5,6 +5,11 @@ import { clearLiveQueryCache, useLiveQuery } from "./useLiveQuery";
 
 vi.mock("../api", () => ({ api: vi.fn() }));
 
+function PathProbe({ path }: { path: string }) {
+  const { data } = useLiveQuery<{ value: number }>(path, 60_000);
+  return <span>{data?.value ?? "loading"}</span>;
+}
+
 function Probe({ intervalMs }: { intervalMs: number }) {
   const { data } = useLiveQuery<{ value: number }>("/api/live", intervalMs);
   return <span>{data?.value ?? "loading"}</span>;
@@ -71,5 +76,20 @@ describe("useLiveQuery", () => {
     render(<Probe intervalMs={60_000} />);
 
     expect(screen.getByText("1")).toBeVisible();
+  });
+  it("never shows the previous path's data after the path changes", async () => {
+    let resolveSecond: (value: { value: number }) => void = () => undefined;
+    vi.mocked(api)
+      .mockResolvedValueOnce({ value: 90 })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const { rerender } = render(<PathProbe path="/api/history?range=90d" />);
+    await act(async () => undefined);
+    expect(screen.getByText("90")).toBeVisible();
+
+    rerender(<PathProbe path="/api/history?range=24h" />);
+    expect(screen.getByText("loading")).toBeVisible();
+    await act(async () => resolveSecond({ value: 24 }));
+    expect(screen.getByText("24")).toBeVisible();
   });
 });

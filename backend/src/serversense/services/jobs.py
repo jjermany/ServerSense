@@ -39,6 +39,9 @@ from serversense.services.notifications import dispatch_notifications
 from serversense.services.proactive import explain_alerts
 
 logger = logging.getLogger(__name__)
+# Stay well below SQLite's bound-parameter limit for large IN lists.
+DELETE_CHUNK_SIZE = 500
+CLEANUP_RETRY_SECONDS = 300
 _dashboard_summary_wake: asyncio.Event | None = None
 _dashboard_summary_event_loop: asyncio.AbstractEventLoop | None = None
 
@@ -78,13 +81,20 @@ def collection_cycle(
                 temperature_threshold=float(values.get("temperature_c_threshold", 50)),
                 forecast_days_threshold=int(values.get("forecast_days_threshold", 90)),
             )
+            # Deterministic alerts are already persisted. Deliver them before any
+            # optional model explanation so a slow provider cannot delay notifications.
+            try:
+                failures = dispatch_notifications(db, created)
+                if failures:
+                    logger.warning("Notification delivery failed for %d alert(s)", len(failures))
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Notification delivery failed: %s", type(exc).__name__)
             try:
                 explain_alerts(db, created, read_ai_config(db, include_secret=True))
             except Exception as exc:
+                db.rollback()
                 logger.warning("Proactive SENSE explanation failed: %s", type(exc).__name__)
-            failures = dispatch_notifications(db, created)
-            if failures:
-                logger.warning("Notification delivery failed for %d alert(s)", len(failures))
             ai_config = read_ai_config(db)
             if (
                 include_integrations
@@ -136,8 +146,9 @@ def cleanup_cycle() -> None:
                 duplicate_ids.append(sample.id)
             else:
                 seen_days.add(day)
-        if duplicate_ids:
-            db.execute(delete(StorageSample).where(StorageSample.id.in_(duplicate_ids)))
+        for start in range(0, len(duplicate_ids), DELETE_CHUNK_SIZE):
+            chunk = duplicate_ids[start : start + DELETE_CHUNK_SIZE]
+            db.execute(delete(StorageSample).where(StorageSample.id.in_(chunk)))
         old_conversations = select(AIConversation.id).where(
             AIConversation.updated_at < conversation_cutoff
         )
@@ -194,14 +205,20 @@ async def monitoring_loop() -> None:
         )
         configured = True
         if collection_due:
-            configured = await asyncio.to_thread(
-                collection_cycle,
-                include_storage,
-                include_disks,
-                include_containers,
-                include_state,
-                include_integrations,
-            )
+            try:
+                configured = await asyncio.to_thread(
+                    collection_cycle,
+                    include_storage,
+                    include_disks,
+                    include_containers,
+                    include_state,
+                    include_integrations,
+                )
+            except Exception as exc:
+                # One failed cycle must never stop monitoring permanently. The
+                # elapsed counters reset below, so the next attempt waits for its
+                # normal cadence. Never include exception contents.
+                logger.warning("Monitoring collection cycle failed: %s", type(exc).__name__)
         if not configured:
             await asyncio.sleep(2)
             continue
@@ -218,8 +235,12 @@ async def monitoring_loop() -> None:
         if include_integrations:
             integration_elapsed = 0
         if cleanup_elapsed >= 86400:
-            await asyncio.to_thread(cleanup_cycle)
-            cleanup_elapsed = 0
+            try:
+                await asyncio.to_thread(cleanup_cycle)
+                cleanup_elapsed = 0
+            except Exception as exc:
+                logger.warning("Retention cleanup failed: %s", type(exc).__name__)
+                cleanup_elapsed = 86400 - CLEANUP_RETRY_SECONDS
         await asyncio.sleep(tick_seconds)
         metrics_elapsed += tick_seconds
         docker_elapsed += tick_seconds

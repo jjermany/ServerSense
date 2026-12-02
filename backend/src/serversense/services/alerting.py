@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -13,13 +13,17 @@ CONTAINER_STOPPED_GRACE_PERIOD = timedelta(minutes=10)
 RUNNING_CONTAINER_STATES = {"running", "created"}
 
 
-def _containers_stopped_beyond_grace_period(
-    db: Session,
-) -> list[DockerSample]:
-    """Check the grace boundary and recent running evidence without loading history."""
+def _container_grace_states(db: Session) -> tuple[list[DockerSample], set[str]]:
+    """Classify current containers without loading retained history.
+
+    Returns containers stopped beyond the grace period and the IDs of current
+    containers with running evidence inside or at the grace boundary.
+    """
     stopped: list[DockerSample] = []
+    recovered: set[str] = set()
     for latest in latest_inventory(db, DockerSample):
         if latest.status.lower() in RUNNING_CONTAINER_STATES:
+            recovered.add(latest.container_id)
             continue
         cutoff = latest.timestamp - CONTAINER_STOPPED_GRACE_PERIOD
         boundary_status = db.scalar(
@@ -31,7 +35,10 @@ def _containers_stopped_beyond_grace_period(
             .order_by(DockerSample.timestamp.desc())
             .limit(1)
         )
-        if boundary_status is None or boundary_status.lower() in RUNNING_CONTAINER_STATES:
+        if boundary_status is None:
+            continue
+        if boundary_status.lower() in RUNNING_CONTAINER_STATES:
+            recovered.add(latest.container_id)
             continue
         resumed = db.scalar(
             select(DockerSample.id)
@@ -45,7 +52,16 @@ def _containers_stopped_beyond_grace_period(
         )
         if resumed is None:
             stopped.append(latest)
-    return stopped
+        else:
+            recovered.add(latest.container_id)
+    return stopped, recovered
+
+
+def _containers_stopped_beyond_grace_period(
+    db: Session,
+) -> list[DockerSample]:
+    """Check the grace boundary and recent running evidence without loading history."""
+    return _container_grace_states(db)[0]
 
 
 def _upsert(
@@ -77,29 +93,52 @@ def _upsert(
     return alert
 
 
+def _resolve(db: Session, fingerprint: str, now: datetime) -> None:
+    """Close active alerts (dismissed or visible) whose measured condition has cleared.
+
+    Resolved and dismissed records stay persisted for history; a later recurrence of
+    the same condition creates a new alert and notification.
+    """
+    for alert in db.scalars(
+        select(Alert).where(Alert.fingerprint == fingerprint, Alert.active.is_(True))
+    ):
+        alert.active = False
+        alert.resolved_at = now
+
+
 def evaluate_alerts(
     db: Session,
     free_percent_threshold: float = 10,
     temperature_threshold: float = 50,
     forecast_days_threshold: int = 90,
 ) -> list[Alert]:
+    """Create new deterministic alerts and resolve evaluated conditions that cleared.
+
+    Only conditions measured in this evaluation are resolved: missing storage, disk,
+    temperature or container telemetry never closes an alert.
+    """
     created: list[Alert] = []
+    now = datetime.now(UTC)
     storage = current_storage_samples(db, window_days=30)
     if storage:
         latest = storage[-1]
-        free_percent = latest.free_bytes / latest.total_bytes * 100 if latest.total_bytes else 0
-        if free_percent < free_percent_threshold:
-            alert = _upsert(
-                db,
-                "storage_low",
-                "warning",
-                "Array free space is low",
-                f"Only {free_percent:.1f}% of array capacity remains free.",
-                "storage-low",
-                {"free_percent": free_percent},
-            )
-            if alert:
-                created.append(alert)
+        # A sample without positive capacity is not a usable free-space measurement.
+        if latest.total_bytes > 0:
+            free_percent = latest.free_bytes / latest.total_bytes * 100
+            if free_percent < free_percent_threshold:
+                alert = _upsert(
+                    db,
+                    "storage_low",
+                    "warning",
+                    "Array free space is low",
+                    f"Only {free_percent:.1f}% of array capacity remains free.",
+                    "storage-low",
+                    {"free_percent": free_percent},
+                )
+                if alert:
+                    created.append(alert)
+            else:
+                _resolve(db, "storage-low", now)
         forecast = calculate_forecast(storage, 30)
         if (
             forecast.days_remaining is not None
@@ -116,6 +155,8 @@ def evaluate_alerts(
             )
             if alert:
                 created.append(alert)
+        elif forecast.confidence != "Insufficient data":
+            _resolve(db, "forecast-low", now)
     for disk in latest_inventory(db, DiskSample):
         if disk.smart_status in ("warning", "critical"):
             alert = _upsert(
@@ -129,6 +170,8 @@ def evaluate_alerts(
             )
             if alert:
                 created.append(alert)
+        else:
+            _resolve(db, f"smart-{disk.disk_id}", now)
         if disk.temperature_c is not None and disk.temperature_c >= temperature_threshold:
             alert = _upsert(
                 db,
@@ -141,7 +184,14 @@ def evaluate_alerts(
             )
             if alert:
                 created.append(alert)
-    for container in _containers_stopped_beyond_grace_period(db):
+        elif disk.temperature_c is not None:
+            _resolve(db, f"temperature-{disk.disk_id}", now)
+    stopped_containers, recovered_containers = _container_grace_states(db)
+    # A running sample resets the grace period and resolves the stopped alert; a
+    # later stop must again last the full grace period before a new alert.
+    for container_id in recovered_containers:
+        _resolve(db, f"container-{container_id}", now)
+    for container in stopped_containers:
         alert = _upsert(
             db,
             "container_stopped",

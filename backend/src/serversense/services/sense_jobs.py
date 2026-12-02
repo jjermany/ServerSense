@@ -35,6 +35,7 @@ _shutting_down = False
 logger = logging.getLogger(__name__)
 NOTIFICATION_SUMMARY_LIMIT = 200
 VIEWER_LEASE_SECONDS = 15.0
+JOB_LOOP_ERROR_BACKOFF_SECONDS = 2.0
 _viewers: dict[tuple[str, str], float] = {}
 
 
@@ -131,6 +132,56 @@ def config_snapshot(config: dict[str, Any]) -> dict[str, Any]:
     return {"fallback_provider": "disabled"} | {
         key: value for key, value in config.items() if key in allowed
     }
+
+
+class JobSettingsChangedError(RuntimeError):
+    """A queued job's provider endpoint no longer owns the saved credential."""
+
+
+JOB_SETTINGS_CHANGED_MESSAGE = (
+    "The AI connection settings changed after this job was queued, so ServerSense did not "
+    "send the current saved credential to the provider endpoint captured with this job. "
+    "Retry the request to use the current settings."
+)
+
+
+def _normalized_endpoint(value: Any) -> str:
+    return str(value or "").strip().rstrip("/")
+
+
+def job_config_with_live_credentials(
+    live: dict[str, Any], snapshot: dict[str, Any]
+) -> dict[str, Any]:
+    """Overlay a job snapshot on live settings without misdirecting live credentials.
+
+    A saved credential belongs to the provider and endpoint it was saved with. It is
+    used only when the live provider and endpoint still match the snapshot, checked
+    independently for the primary and fallback models. A mismatch that would send a
+    saved credential elsewhere fails the job with an application-authored message.
+    """
+    config = dict(live)
+    config.update(
+        {
+            "fallback_provider": "disabled",
+            "codex_reasoning_effort": "low",
+            "fallback_codex_reasoning_effort": "low",
+        }
+        | snapshot
+    )
+    for prefix, credential in (("", "api_key"), ("fallback_", "fallback_api_key")):
+        provider_key, endpoint_key = f"{prefix}provider", f"{prefix}endpoint"
+        if config.get(provider_key, "disabled") == "disabled":
+            config[credential] = ""
+            continue
+        unchanged = live.get(provider_key) == config.get(provider_key) and _normalized_endpoint(
+            live.get(endpoint_key)
+        ) == _normalized_endpoint(config.get(endpoint_key))
+        if unchanged:
+            continue
+        if live.get(credential):
+            raise JobSettingsChangedError(JOB_SETTINGS_CHANGED_MESSAGE)
+        config[credential] = ""
+    return config
 
 
 def create_job(
@@ -432,11 +483,13 @@ def _add_notification(
     return external_notice
 
 
-def _deliver_external_notification(db: Session, notice: Alert | None) -> None:
+def _deliver_external_notification(notice: Alert | None) -> None:
+    """Deliver synchronously with a dedicated session; call only off the event loop."""
     if notice is None:
         return
     try:
-        failures = dispatch_notifications(db, [notice])
+        with SessionLocal() as db:
+            failures = dispatch_notifications(db, [notice])
         if failures:
             logger.warning(
                 "SENSE completion notification delivery failed for %d provider(s)",
@@ -447,6 +500,13 @@ def _deliver_external_notification(db: Session, notice: Alert | None) -> None:
         logger.warning("SENSE completion notification delivery failed: %s", type(exc).__name__)
 
 
+async def _deliver_external_notification_async(notice: Alert | None) -> None:
+    """Keep blocking SMTP/HTTP delivery from freezing the API event loop."""
+    if notice is None:
+        return
+    await asyncio.to_thread(_deliver_external_notification, notice)
+
+
 def _persist_partial_terminal(
     db: Session,
     job: AIJob,
@@ -454,7 +514,8 @@ def _persist_partial_terminal(
     reason: str,
     *,
     notify: bool,
-) -> None:
+) -> Alert | None:
+    """Persist a terminal state and return any external notice for the caller to deliver."""
     now = datetime.now(UTC)
     conversation = db.get(AIConversation, job.conversation_id)
     partial = (job.partial_response or "").strip()
@@ -511,7 +572,7 @@ def _persist_partial_terminal(
             now,
         )
     db.commit()
-    _deliver_external_notification(db, external_notice)
+    return external_notice
 
 
 async def _run_job(job_id: str) -> None:
@@ -539,16 +600,10 @@ async def _run_job(job_id: str) -> None:
             job.status = "gathering_context"
             job.started_at = datetime.now(UTC)
             snapshot = dict(job.context_snapshot or {})
-            config = read_ai_config(db, include_secret=True)
             # Model/provider/endpoint/options are immutable per job; the current credential is
-            # read at execution time and is never persisted in the snapshot.
-            config.update(
-                {
-                    "fallback_provider": "disabled",
-                    "codex_reasoning_effort": "low",
-                    "fallback_codex_reasoning_effort": "low",
-                }
-                | (job.config_snapshot or {})
+            # read at execution time, never persisted, and only bound to its own endpoint.
+            config = job_config_with_live_credentials(
+                read_ai_config(db, include_secret=True), job.config_snapshot or {}
             )
             curated = _curated_context(
                 db,
@@ -713,19 +768,20 @@ async def _run_job(job_id: str) -> None:
                     now,
                 )
             db.commit()
-            _deliver_external_notification(db, external_notice)
+        await _deliver_external_notification_async(external_notice)
     except TimeoutError:
         with SessionLocal() as db:
             job = db.get(AIJob, job_id)
             if job and job.status not in TERMINAL_STATUSES:
                 runtime = float((job.config_snapshot or {}).get("max_runtime_seconds", 300))
-                _persist_partial_terminal(
+                notice = _persist_partial_terminal(
                     db,
                     job,
                     "timed_out",
                     f"SENSE AI reached the configured {runtime:g}-second analysis limit. The partial response has been preserved.",
                     notify=True,
                 )
+                await _deliver_external_notification_async(notice)
     except asyncio.CancelledError:
         with SessionLocal() as db:
             job = db.get(AIJob, job_id)
@@ -743,12 +799,15 @@ async def _run_job(job_id: str) -> None:
                     if status == "interrupted"
                     else "Analysis cancelled. The partial response has been preserved."
                 )
-                _persist_partial_terminal(db, job, status, reason, notify=status == "interrupted")
+                notice = _persist_partial_terminal(
+                    db, job, status, reason, notify=status == "interrupted"
+                )
+                await _deliver_external_notification_async(notice)
     except Exception as exc:
         with SessionLocal() as db:
             job = db.get(AIJob, job_id)
             if job and job.status not in TERMINAL_STATUSES:
-                _persist_partial_terminal(
+                notice = _persist_partial_terminal(
                     db,
                     job,
                     "failed",
@@ -761,6 +820,7 @@ async def _run_job(job_id: str) -> None:
                     + " ServerSense monitoring and direct telemetry remain available.",
                     notify=True,
                 )
+                await _deliver_external_notification_async(notice)
     finally:
         if marker:
             marker.cancel()
@@ -782,49 +842,80 @@ def cancel_job(db: Session, job: AIJob) -> bool:
     db.commit()
     task = _active.get(job.id)
     if task:
-        task.cancel()
+        _cancel_task_threadsafe(task)
     return True
 
 
+def _cancel_task_threadsafe(task: asyncio.Task[None]) -> None:
+    """Cancel a job task from its own loop or from a sync route's threadpool."""
+    owner = task.get_loop()
+    try:
+        current: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
+    if current is owner:
+        task.cancel()
+        return
+    with suppress(RuntimeError):
+        # The owning loop may already be closed during shutdown.
+        owner.call_soon_threadsafe(task.cancel)
+
+
 def reconcile_interrupted_jobs() -> int:
+    """Mark stale active jobs interrupted. Blocking: run off the event loop."""
     reconciled = 0
+    notices: list[Alert] = []
     with SessionLocal() as db:
         # Provider streams cannot be resumed after a process restart. Reconcile stale active
         # rows explicitly and preserve whatever output was persisted before the interruption.
         jobs = list(db.scalars(select(AIJob).where(AIJob.status.in_(RUNNING_STATUSES))))
         for job in jobs:
-            _persist_partial_terminal(
+            notice = _persist_partial_terminal(
                 db,
                 job,
                 "interrupted",
                 "This SENSE AI analysis was interrupted because ServerSense restarted. The partial response has been preserved.",
                 notify=True,
             )
+            if notice is not None:
+                notices.append(notice)
             reconciled += 1
+    for notice in notices:
+        _deliver_external_notification(notice)
     return reconciled
 
 
 async def sense_job_loop() -> None:
     global _shutting_down
     _shutting_down = False
-    reconcile_interrupted_jobs()
+    try:
+        await asyncio.to_thread(reconcile_interrupted_jobs)
+    except Exception as exc:
+        # Never include exception contents; queued work must still be served.
+        logger.warning("SENSE interrupted-job reconciliation failed: %s", type(exc).__name__)
     while True:
-        with SessionLocal() as db:
-            config = read_ai_config(db)
-            limit = int(config.get("max_concurrent_jobs", 1))
-            slots = max(0, limit - len(_active))
-            if slots:
-                jobs = list(
-                    db.scalars(
-                        select(AIJob)
-                        .where(AIJob.status == "queued", AIJob.cancel_requested.is_(False))
-                        .order_by(AIJob.created_at)
-                        .limit(slots)
+        try:
+            with SessionLocal() as db:
+                config = read_ai_config(db)
+                limit = int(config.get("max_concurrent_jobs", 1))
+                slots = max(0, limit - len(_active))
+                if slots:
+                    jobs = list(
+                        db.scalars(
+                            select(AIJob)
+                            .where(AIJob.status == "queued", AIJob.cancel_requested.is_(False))
+                            .order_by(AIJob.created_at)
+                            .limit(slots)
+                        )
                     )
-                )
-                for job in jobs:
-                    task = asyncio.create_task(_run_job(job.id))
-                    _active[job.id] = task
+                    for job in jobs:
+                        task = asyncio.create_task(_run_job(job.id))
+                        _active[job.id] = task
+        except Exception as exc:
+            # One failed scheduling pass must not stop the durable job worker.
+            logger.warning("SENSE job scheduling failed: %s", type(exc).__name__)
+            await asyncio.sleep(JOB_LOOP_ERROR_BACKOFF_SECONDS)
+            continue
         await asyncio.sleep(0.25)
 
 

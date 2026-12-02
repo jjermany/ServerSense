@@ -29,10 +29,10 @@ export default function DisksPage() {
       <PageHeader eyebrow="DISK INTELLIGENCE" title="Physical disks">
         <span className="muted">
           {loading
-            ? "Loading disk telemetryâ€¦"
+            ? "Loading disk telemetry…"
             : rows.length
               ? `${rows.length} devices observed · sampled ${formatDateTime(rows[0].sampled_at, timeZone)}`
-              : "Waiting for the first telemetry sampleâ€¦"}
+              : "Waiting for the first telemetry sample…"}
         </span>
       </PageHeader>
       {error && <div className="form-error">{error}</div>}
@@ -78,7 +78,7 @@ export default function DisksPage() {
                   <dt>Temperature</dt>
                   <dd>
                     <Thermometer size={15} />
-                    {d.temperature_c ?? "—"}°C
+                    {d.temperature_c != null ? `${d.temperature_c}°C` : "—"}
                   </dd>
                 </div>
                 <div>

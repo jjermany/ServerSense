@@ -106,30 +106,67 @@ export default function SensePage() {
   const [clock, setClock] = useState(() => Date.now());
   const [detachedJob, setDetachedJob] = useState<string>();
   const [streamNotice, setStreamNotice] = useState("");
+  const [actionError, setActionError] = useState("");
   const controllerRef = useRef<AbortController | undefined>(undefined);
   const requestIdRef = useRef<string | undefined>(undefined);
   const stoppedRef = useRef(false);
+  const mountedRef = useRef(true);
+  // Request sequencing: polled lists apply only responses newer than the last
+  // applied one; an opened conversation applies only the newest request.
+  const conversationsRequestRef = useRef({ issued: 0, applied: 0 });
+  const backgroundRequestRef = useRef({ issued: 0, applied: 0 });
+  const conversationRequestRef = useRef(0);
+  // Non-terminal job ids seen by background polls, so a job that finishes
+  // after a reload or page revisit still loads its answer into the open chat.
+  const trackedJobsRef = useRef(new Set<string>());
 
-  const loadConversations = useCallback(
-    () =>
-      api<Conversation[]>(`/api/ai/conversations${search ? `?q=${encodeURIComponent(search)}` : ""}`).then(
-        setConversations,
-      ),
-    [search],
-  );
+  const reportActionError = useCallback((fallback: string) => (error: unknown) => {
+    if (!mountedRef.current) return;
+    setActionError(error instanceof Error && error.message ? error.message : fallback);
+  }, []);
+
+  const loadConversations = useCallback(async () => {
+    const sequence = conversationsRequestRef.current;
+    const request = ++sequence.issued;
+    const rows = await api<Conversation[]>(
+      `/api/ai/conversations${search ? `?q=${encodeURIComponent(search)}` : ""}`,
+    );
+    if (request <= sequence.applied) return;
+    sequence.applied = request;
+    setConversations(rows);
+  }, [search]);
   const loadConversation = useCallback(async (id: number) => {
+    const request = ++conversationRequestRef.current;
     const result = await api<{ id: number; messages: Message[] }>(`/api/ai/conversations/${id}`);
+    if (request !== conversationRequestRef.current) return;
     setConversation(result.id);
     setMessages(result.messages);
   }, []);
   const loadBackgroundState = useCallback(async () => {
+    const sequence = backgroundRequestRef.current;
+    const request = ++sequence.issued;
     const [jobRows, notificationRows] = await Promise.all([
       api<Job[]>("/api/ai/jobs"),
       api<{ unread: number; items: Notice[] }>("/api/ai/notifications"),
     ]);
+    if (request <= sequence.applied) return;
+    sequence.applied = request;
     setJobs(jobRows ?? []);
     setNotices(notificationRows?.items ?? []);
     setUnread(notificationRows?.unread ?? 0);
+  }, []);
+  const refreshInBackground = useCallback(() => {
+    void Promise.all([loadConversations(), loadBackgroundState()]).catch(() => undefined);
+  }, [loadBackgroundState, loadConversations]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // Leaving the page detaches the live stream only. The durable job keeps
+      // running server-side; it is never cancelled on unmount.
+      controllerRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -162,41 +199,59 @@ export default function SensePage() {
     if (!viewedJob) return;
     const viewerId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const path = `/api/ai/jobs/${viewedJob}/viewer`;
+    // Serialize lease reports so a final clear cannot be overtaken by an
+    // earlier in-flight visible report.
+    let chain: Promise<void> = Promise.resolve();
     const report = (visible: boolean) => {
-      void api(`/api/ai/jobs/${viewedJob}/viewer`, {
-        method: "POST",
-        body: JSON.stringify({ viewer_id: viewerId, visible }),
-      }).catch(() => undefined);
+      chain = chain
+        .then(() => api(path, {
+          method: "POST",
+          body: JSON.stringify({ viewer_id: viewerId, visible }),
+        }))
+        .then(() => undefined, () => undefined);
     };
     const update = () => report(document.visibilityState === "visible");
+    // The page may be unloading, so send the clear immediately with keepalive
+    // rather than waiting behind the queue; the lease also expires server-side.
+    const clearOnPageHide = () => {
+      void api(path, {
+        method: "POST",
+        body: JSON.stringify({ viewer_id: viewerId, visible: false }),
+        keepalive: true,
+      }).catch(() => undefined);
+    };
     update();
     const timer = window.setInterval(update, 5000);
     document.addEventListener("visibilitychange", update);
+    window.addEventListener("pagehide", clearOnPageHide);
+    window.addEventListener("pageshow", update);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("pagehide", clearOnPageHide);
+      window.removeEventListener("pageshow", update);
       report(false);
     };
   }, [viewedJob]);
 
-  useEffect(() => void loadConversations(), [loadConversations]);
   useEffect(() => {
-    void loadBackgroundState();
+    void loadConversations().catch(() => undefined);
+  }, [loadConversations]);
+  useEffect(() => {
+    void loadBackgroundState().catch(() => undefined);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void loadBackgroundState();
-        void loadConversations();
-      }
+      if (document.visibilityState === "visible") refreshInBackground();
     }, 3000);
     const refreshVisible = () => {
-      if (document.visibilityState === "visible") void loadBackgroundState();
+      if (document.visibilityState === "visible") void loadBackgroundState().catch(() => undefined);
     };
     document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [loadBackgroundState, loadConversations]);
+  }, [loadBackgroundState, loadConversations, refreshInBackground]);
   useEffect(() => {
     const hasRunningJob = jobs.some(
       (job) => !terminal.has(job.status) && job.started_at != null,
@@ -207,37 +262,75 @@ export default function SensePage() {
     return () => window.clearInterval(timer);
   }, [busy, jobs]);
   useEffect(() => {
-    if (!detachedJob) return;
-    const job = jobs.find((item) => item.id === detachedJob);
-    if (!job || !terminal.has(job.status)) return;
-    setDetachedJob(undefined);
-    setLongRunningJob(undefined);
-    setStreamNotice("");
-    if (conversation === job.conversation_id) void loadConversation(job.conversation_id);
-  }, [conversation, detachedJob, jobs, loadConversation]);
+    const tracked = trackedJobsRef.current;
+    let reload: number | undefined;
+    for (const job of jobs) {
+      if (!terminal.has(job.status)) {
+        tracked.add(job.id);
+        continue;
+      }
+      if (job.id === detachedJob) {
+        tracked.delete(job.id);
+        setDetachedJob(undefined);
+        setLongRunningJob(undefined);
+        setStreamNotice("");
+        if (conversation === job.conversation_id) reload = job.conversation_id;
+        continue;
+      }
+      // While a live stream is active, its own terminal event delivers the
+      // answer; defer other reloads until it settles so they cannot race it.
+      if (!tracked.has(job.id) || busy) continue;
+      tracked.delete(job.id);
+      const noneSelected = conversation === undefined && messages.length === 0;
+      if (conversation === job.conversation_id || noneSelected) reload = job.conversation_id;
+    }
+    if (reload !== undefined) void loadConversation(reload).catch(() => undefined);
+  }, [busy, conversation, detachedJob, jobs, loadConversation, messages.length]);
 
   const openConversation = async (id: number) => {
-    await loadConversation(id);
+    setActionError("");
+    try {
+      await loadConversation(id);
+      setShowHistory(false);
+      setShowNotices(false);
+    } catch (error) {
+      reportActionError("Could not open the conversation.")(error);
+    }
+  };
+  const startNewConversation = () => {
+    conversationRequestRef.current += 1;
+    setConversation(undefined);
+    setMessages([]);
     setShowHistory(false);
-    setShowNotices(false);
   };
   const deleteConversation = async (item: Conversation) => {
     if (!window.confirm(`Remove "${item.title}" and all of its messages?`)) return;
-    await api<void>(`/api/ai/conversations/${item.id}`, { method: "DELETE" });
-    if (conversation === item.id) {
-      setConversation(undefined);
-      setMessages([]);
+    setActionError("");
+    try {
+      await api<void>(`/api/ai/conversations/${item.id}`, { method: "DELETE" });
+      if (conversation === item.id) {
+        conversationRequestRef.current += 1;
+        setConversation(undefined);
+        setMessages([]);
+      }
+      await Promise.all([loadConversations(), loadBackgroundState()]);
+    } catch (error) {
+      reportActionError("Could not delete the conversation.")(error);
     }
-    await Promise.all([loadConversations(), loadBackgroundState()]);
   };
   const renameConversation = async (item: Conversation) => {
     const title = window.prompt("Conversation name", item.title)?.trim();
     if (!title || title === item.title) return;
-    await api(`/api/ai/conversations/${item.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ title }),
-    });
-    await loadConversations();
+    setActionError("");
+    try {
+      await api(`/api/ai/conversations/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      });
+      await loadConversations();
+    } catch (error) {
+      reportActionError("Could not rename the conversation.")(error);
+    }
   };
 
   const ask = async (text: string) => {
@@ -252,6 +345,7 @@ export default function SensePage() {
     const controller = new AbortController();
     controllerRef.current = controller;
     let streamReportedError = false;
+    let receivedResult = false;
     try {
       const response = await fetch("/api/ai/chat/stream", {
         method: "POST",
@@ -322,13 +416,14 @@ export default function SensePage() {
             if (data.job_id) setLongRunningJob(data.job_id);
             else if (requestIdRef.current) setLongRunningJob(requestIdRef.current);
             setForegroundNotify(data.notify_on_completion ?? true);
-            void loadBackgroundState();
+            void loadBackgroundState().catch(() => undefined);
           }
           if (event === "error") {
             streamReportedError = true;
             throw new Error(data.message);
           }
           if (event === "message") {
+            receivedResult = true;
             setDetachedJob(undefined);
             setStreamNotice("");
             setLongRunningJob(undefined);
@@ -350,6 +445,7 @@ export default function SensePage() {
             ]);
           }
           if (event === "terminal") {
+            receivedResult = true;
             setDetachedJob(undefined);
             setStreamNotice("");
             setLongRunningJob(undefined);
@@ -372,6 +468,9 @@ export default function SensePage() {
         }
         if (done) break;
       }
+      // A clean end of stream without a result is a lost live connection, not
+      // a success: follow the durable job (or report the failure) below.
+      if (!receivedResult) throw new Error("The live response ended before SENSE returned a result.");
     } catch (error) {
       if (controller.signal.aborted || stoppedRef.current) return;
       setDraft("");
@@ -382,7 +481,7 @@ export default function SensePage() {
         setStreamNotice(
           "The live response connection was interrupted. The SENSE job is still running, and ServerSense will load its result when it finishes.",
         );
-        void loadBackgroundState();
+        void loadBackgroundState().catch(() => undefined);
       } else {
         setMessages((current) => [
           ...current,
@@ -401,18 +500,23 @@ export default function SensePage() {
         setActiveStartedAt(undefined);
         setBusy(false);
       }
-      void Promise.all([loadConversations(), loadBackgroundState()]);
+      if (mountedRef.current) refreshInBackground();
     }
   };
   const stop = () => {
     if (!busy) return;
     stoppedRef.current = true;
+    setActionError("");
     if (requestIdRef.current) {
       void fetch(`/api/ai/requests/${requestIdRef.current}`, {
         method: "DELETE",
         credentials: "include",
         headers: { "X-ServerSense-Request": "1" },
-      });
+      })
+        .then((response) => {
+          if (!response.ok) throw new Error(`Could not confirm the stop request (${response.status}).`);
+        })
+        .catch(reportActionError("Could not confirm the stop request. The job may still be running."));
     }
     controllerRef.current?.abort();
     setLongRunningJob(undefined);
@@ -427,15 +531,23 @@ export default function SensePage() {
     ]);
   };
   const cancelJob = async (job: Job) => {
-    await api(`/api/ai/requests/${job.id}`, { method: "DELETE" });
-    await loadBackgroundState();
+    setActionError("");
+    try {
+      await api(`/api/ai/requests/${job.id}`, { method: "DELETE" });
+      await loadBackgroundState();
+    } catch (error) {
+      reportActionError("Could not cancel the analysis.")(error);
+    }
   };
   const retryJob = async (job: Job) => {
+    setActionError("");
     setRetryingJobs((current) => new Set(current).add(job.id));
     try {
       const retried = await api<Job>(`/api/ai/jobs/${job.id}/retry`, { method: "POST" });
       setJobs((current) => [retried, ...current.filter((item) => item.id !== retried.id)]);
       await loadBackgroundState();
+    } catch (error) {
+      reportActionError("Could not retry the SENSE job.")(error);
     } finally {
       setRetryingJobs((current) => {
         const updated = new Set(current);
@@ -445,12 +557,17 @@ export default function SensePage() {
     }
   };
   const setJobNotification = async (jobId: string, enabled: boolean) => {
-    const updated = await api<Job>(`/api/ai/jobs/${jobId}/notification`, {
-      method: "PATCH",
-      body: JSON.stringify({ notify_on_completion: enabled }),
-    });
-    setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)));
-    if (jobId === longRunningJob) setForegroundNotify(enabled);
+    setActionError("");
+    try {
+      const updated = await api<Job>(`/api/ai/jobs/${jobId}/notification`, {
+        method: "PATCH",
+        body: JSON.stringify({ notify_on_completion: enabled }),
+      });
+      setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)));
+      if (jobId === longRunningJob) setForegroundNotify(enabled);
+    } catch (error) {
+      reportActionError("Could not update the completion notification.")(error);
+    }
   };
   const askQuickTelemetry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -479,23 +596,42 @@ export default function SensePage() {
         },
       ]);
       form.reset();
-      void loadConversations();
+      void loadConversations().catch(() => undefined);
     } catch (error) {
       setQuickTelemetryError(error instanceof Error ? error.message : "Direct telemetry failed");
     }
   };
   const openNotice = async (notice: Notice) => {
-    await api(`/api/ai/notifications/${notice.id}/read`, { method: "POST" });
-    if (notice.conversation_id) await openConversation(notice.conversation_id);
-    await loadBackgroundState();
+    setActionError("");
+    try {
+      await api(`/api/ai/notifications/${notice.id}/read`, { method: "POST" });
+      if (notice.conversation_id) {
+        await loadConversation(notice.conversation_id);
+        setShowHistory(false);
+        setShowNotices(false);
+      }
+      await loadBackgroundState();
+    } catch (error) {
+      reportActionError("Could not open the notification.")(error);
+    }
   };
   const dismissNotice = async (notice: Notice) => {
-    await api<void>(`/api/ai/notifications/${notice.id}`, { method: "DELETE" });
-    await loadBackgroundState();
+    setActionError("");
+    try {
+      await api<void>(`/api/ai/notifications/${notice.id}`, { method: "DELETE" });
+      await loadBackgroundState();
+    } catch (error) {
+      reportActionError("Could not dismiss the notification.")(error);
+    }
   };
   const clearNotices = async () => {
-    await api<void>("/api/ai/notifications", { method: "DELETE" });
-    await loadBackgroundState();
+    setActionError("");
+    try {
+      await api<void>("/api/ai/notifications", { method: "DELETE" });
+      await loadBackgroundState();
+    } catch (error) {
+      reportActionError("Could not clear notifications.")(error);
+    }
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -537,6 +673,12 @@ export default function SensePage() {
           <Bell size={17} /> Notifications {unread > 0 && <b>{unread}</b>}
         </button>
       </PageHeader>
+      {actionError && (
+        <div className="form-error" role="alert">
+          {actionError}{" "}
+          <button type="button" className="secondary" onClick={() => setActionError("")}>Dismiss</button>
+        </div>
+      )}
       {showNotices && (
         <section className="sense-notifications">
           <header><b>SENSE job notifications</b><span>{notices.length > 0 && <button onClick={() => void clearNotices()}>Clear all</button>}<button aria-label="Close notifications" onClick={() => setShowNotices(false)}><X size={15} /></button></span></header>
@@ -553,7 +695,7 @@ export default function SensePage() {
       )}
       <div className="sense-layout">
         <aside className="conversation-list">
-          <div className="conversation-list-header"><div className="conversation-heading"><span className="eyebrow">CONVERSATIONS</span></div><button className="history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory((value) => !value)}><span><span className="eyebrow">CONVERSATIONS</span><small>{conversation ? conversations.find((item) => item.id === conversation)?.title : "Start or open a chat"}</small></span><ChevronDown size={16} /></button><button onClick={() => { setConversation(undefined); setMessages([]); setShowHistory(false); }}>New</button></div>
+          <div className="conversation-list-header"><div className="conversation-heading"><span className="eyebrow">CONVERSATIONS</span></div><button className="history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory((value) => !value)}><span><span className="eyebrow">CONVERSATIONS</span><small>{conversation ? conversations.find((item) => item.id === conversation)?.title : "Start or open a chat"}</small></span><ChevronDown size={16} /></button><button onClick={startNewConversation}>New</button></div>
           <div className={`conversation-list-body ${showHistory ? "open" : ""}`}>
             <label className="conversation-search"><Search size={14} /><input {...nonCredentialInput} aria-label="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search" /></label>
             {conversations.map((item) => (
@@ -650,7 +792,7 @@ export default function SensePage() {
                   <div>
                     <b>SENSE job {job.status.replaceAll("_", " ")}</b>
                     <small>{job.error}</small>
-                    <button disabled={retryingJobs.has(job.id)} onClick={() => void retryJob(job)}><RotateCcw size={12} /> {retryingJobs.has(job.id) ? "Retryingâ€¦" : "Retry"}</button>
+                    <button disabled={retryingJobs.has(job.id)} onClick={() => void retryJob(job)}><RotateCcw size={12} /> {retryingJobs.has(job.id) ? "Retrying…" : "Retry"}</button>
                   </div>
                 </article>
               ))}

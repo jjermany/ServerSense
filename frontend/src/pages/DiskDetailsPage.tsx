@@ -90,7 +90,7 @@ export default function DiskDetailsPage() {
                   }
                   stroke="#626d7e"
                 />
-                <YAxis unit="°" domain={[20, 60]} stroke="#626d7e" />
+                <YAxis unit="°" domain={[(min: number) => Math.min(20, Math.floor(min - 5)), (max: number) => Math.max(60, Math.ceil(max + 5))]} stroke="#626d7e" />
                 <Tooltip
                   contentStyle={{
                     background: "#111722",

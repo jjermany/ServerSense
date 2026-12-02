@@ -15,6 +15,8 @@
   --good: #42d6a4;
   --warn: #ffb454;
   --bad: #ff667d;
+  --danger: var(--bad);
+  --focus: #8794ff;
 }
 * {
   box-sizing: border-box;
@@ -300,6 +302,9 @@ button {
 }
 .status.bad {
   color: var(--bad);
+}
+.status.neutral {
+  color: var(--muted);
 }
 .demo-banner {
   margin: -8px 0 20px;
@@ -974,7 +979,7 @@ button {
   background: none;
   border: 0;
   color: #dce2ec;
-  font-size: 10px;
+  font-size: 12px;
   min-width: 0;
   outline: 0;
   width: 100%;
@@ -1336,7 +1341,7 @@ button {
   color: white;
   outline: 0;
   padding: 10px;
-  font-size: 12px;
+  font-size: 13px;
 }
 .chat-input button {
   border: 0;
@@ -2374,7 +2379,7 @@ button.danger {
 .mfa-qr { display: block; width: 200px; max-width: 100%; height: auto; image-rendering: pixelated; border-radius: 10px; }
 .mfa-enrollment > div { min-width: 0; }
 .security-card .mfa-enrollment label { margin: 14px 0 8px; }
-.mfa-enrollment input { font-family: "DM Mono", monospace; font-size: 10px; }
+.mfa-enrollment input { font-family: "DM Mono", monospace; font-size: 13px; }
 .security-card .mfa-otp-input { letter-spacing: 6px; font-family: "DM Mono", monospace; font-size: 16px; }
 .is-enrolling .mfa-actions { grid-column: 1 / -1; }
 .is-managing > p { grid-column: 1 / -1; }
@@ -2403,5 +2408,52 @@ button.danger {
   :root select,
   :root textarea {
     font-size: 16px;
+  }
+}
+
+/* Visible keyboard focus everywhere, not only in Settings. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.chat-input:focus-within,
+.conversation-search:focus-within {
+  border-color: var(--focus);
+}
+
+/* Comfortable touch targets for icon-only and compact controls. */
+@media (any-pointer: coarse) {
+  .icon-button,
+  .range-tabs button,
+  .notice-dismiss,
+  .conversation-item button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+/* The off-canvas drawer must not be reachable while hidden. */
+@media (max-width: 720px) {
+  .sidebar:not(.open) {
+    visibility: hidden;
+    transition: transform 0.2s, visibility 0s 0.2s;
+  }
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    border: 0;
+    background: rgb(0 0 0 / 0.45);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

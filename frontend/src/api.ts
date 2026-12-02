@@ -1,6 +1,14 @@
 const defaults: RequestInit = { credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-ServerSense-Request': '1' } }
 
 export const API_REQUEST_TIMEOUT_MS = 15_000
+/** Connection tests, model discovery and backups wait on slow external work. */
+export const LONG_API_REQUEST_TIMEOUT_MS = 180_000
+export const SESSION_EXPIRED_EVENT = 'serversense:session-expired'
+
+const LONG_REQUEST_PATTERN = /\/test(?:$|\?)|^\/api\/settings\/ai(?:\/codex)?\/models(?:$|\?)|^\/api\/system\/backup$/
+
+export const requestTimeoutMs = (path: string) =>
+  LONG_REQUEST_PATTERN.test(path) ? LONG_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -15,7 +23,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const abortFromCaller = () => controller.abort(callerSignal?.reason)
   if (callerSignal?.aborted) abortFromCaller()
   else callerSignal?.addEventListener('abort', abortFromCaller, { once: true })
-  const timeout = window.setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS)
+  const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs(path))
 
   try {
     const response = await fetch(path, {
@@ -27,6 +35,9 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (!response.ok) {
       let detail = `Request failed (${response.status})`
       try { detail = (await response.json()).detail ?? detail } catch { /* response was not JSON */ }
+      if (response.status === 401 && !path.startsWith('/api/auth/')) {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+      }
       throw new ApiError(detail, response.status)
     }
     if (response.status === 204) return undefined as T

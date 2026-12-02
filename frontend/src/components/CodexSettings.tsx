@@ -31,22 +31,28 @@ export default function CodexSettings() {
   const [error, setError] = useState("");
   const generation = useRef(0);
   const refreshing = useRef(false);
-  const refresh = useCallback(async () => {
-    if (refreshing.current) return;
+  const latestRequest = useRef(0);
+  // Background polls skip while a load is in flight; a forced refresh (after a
+  // user action) always issues its own request so a superseded poll cannot
+  // swallow it. Only the newest request may apply its result.
+  const refresh = useCallback(async (force = false) => {
+    if (refreshing.current && !force) return;
     refreshing.current = true;
+    const request = ++latestRequest.current;
     const current = generation.current;
+    const isCurrent = () => request === latestRequest.current && current === generation.current;
     try {
       const result = await api<Account>("/api/settings/ai/codex/account");
-      if (current !== generation.current) return;
+      if (!isCurrent()) return;
       setAccount(result);
       setLogin(result.login);
       setError("");
     } catch (cause) {
-      if (current === generation.current) {
+      if (isCurrent()) {
         setError(cause instanceof Error ? cause.message : "Could not load the Codex account.");
       }
     } finally {
-      refreshing.current = false;
+      if (request === latestRequest.current) refreshing.current = false;
     }
   }, []);
 
@@ -84,7 +90,7 @@ export default function CodexSettings() {
           setLogin(null);
           if (kind === "logout") setAccount(undefined);
         }
-        await refresh();
+        await refresh(true);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Codex account action failed. Please retry.");

@@ -55,11 +55,10 @@ export default function DashboardPage() {
     "/api/storage/history?range=90d",
     SLOW_REFRESH_INTERVAL_MS,
   );
-  const error = liveError || historyError;
-  if (error)
+  if (liveError && !data)
     return (
       <div className="page">
-        <div className="form-error">{error}</div>
+        <div className="form-error" role="alert">{liveError} <button type="button" className="secondary" onClick={refresh}>Retry</button></div>
       </div>
     );
   if (!data)
@@ -186,6 +185,9 @@ export default function DashboardPage() {
               <small>available</small>
             </div>
           </div>
+          {historyError && history.length === 0 && (
+            <small className="muted" role="status">Storage history is unavailable right now: {historyError}</small>
+          )}
           <div className="chart-wrap">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={history}>
@@ -210,7 +212,7 @@ export default function DashboardPage() {
                   axisLine={false}
                 />
                 <YAxis
-                  tickFormatter={(v) => `${(v / 1e12).toFixed(0)}T`}
+                  tickFormatter={(v: number) => formatBytes(v, 0)}
                   domain={[
                     "dataMin - 1000000000000",
                     "dataMax + 1000000000000",
@@ -307,7 +309,7 @@ export default function DashboardPage() {
               <span className="eyebrow">PHYSICAL STORAGE</span>
               <h2>Disk health</h2>
             </div>
-            <a href="/disks">View all</a>
+            <Link to="/disks">View all</Link>
           </div>
           <div className="disk-list">
             {data.disks.slice(0, 5).map((disk) => (
@@ -338,7 +340,7 @@ export default function DashboardPage() {
               <span className="eyebrow">RECENT ACTIVITY</span>
               <h2>Alerts</h2>
             </div>
-            <a href="/alerts">View all</a>
+            <Link to="/alerts">View all</Link>
           </div>
           {data.alerts.length ? (
             <div className="alert-list">

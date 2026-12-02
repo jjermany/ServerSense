@@ -13,12 +13,18 @@ from typing import Any, Protocol, cast
 
 import docker
 import psutil
+import requests
 from docker.errors import DockerException
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from serversense.config import Settings
 from serversense.models import DiskSample, DockerSample, MetricSample, Setting, StorageSample
+
+# The Docker SDK transports over requests; its timeouts and connection failures are
+# not DockerException subclasses and must not abort the whole collection cycle.
+DOCKER_ERRORS: tuple[type[Exception], ...] = (DockerException, requests.RequestException)
+DOCKER_STATS_ERRORS: tuple[type[Exception], ...] = (*DOCKER_ERRORS, ValueError, TypeError)
 
 logger = logging.getLogger(__name__)
 SMART_WARNING_REMINDER_SECONDS = 6 * 60 * 60
@@ -164,8 +170,11 @@ class LinuxCollector(Collector):
                             cpu_percent = cpu_delta / system_delta * cores * 100
                         memory = stats.get("memory_stats", {})
                         memory_bytes = int(memory.get("usage", 0)) or None
-                    except DockerException:
-                        pass
+                    except DOCKER_STATS_ERRORS as exc:
+                        # Degrade one container's live stats; keep its inventory record.
+                        logger.debug("Docker container stats unavailable: %s", type(exc).__name__)
+                        cpu_percent = None
+                        memory_bytes = None
                 started_raw = state.get("StartedAt")
                 started_at = None
                 if started_raw and not str(started_raw).startswith("0001-"):
@@ -187,7 +196,7 @@ class LinuxCollector(Collector):
                     }
                 )
             return result
-        except DockerException as exc:
+        except DOCKER_ERRORS as exc:
             logger.info("Docker telemetry unavailable: %s", type(exc).__name__)
             return []
         finally:

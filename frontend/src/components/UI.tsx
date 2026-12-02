@@ -45,14 +45,18 @@ export function Metric({
     </Card>
   );
 }
+const GOOD_STATES = ["healthy", "running", "started", "passed", "ok", "active"];
+const WARN_STATES = ["warning", "unhealthy", "restarting", "paused", "degraded"];
+const NEUTRAL_STATES = ["", "unknown", "created", "standby", "spun down", "idle"];
 export function Status({ value }: { value: string }) {
-  const tone = ["healthy", "running", "started", "passed"].includes(
-    value?.toLowerCase(),
-  )
+  const normalized = (value ?? "").trim().toLowerCase();
+  const tone = GOOD_STATES.includes(normalized)
     ? "good"
-    : ["warning", "unhealthy"].includes(value?.toLowerCase())
+    : WARN_STATES.includes(normalized)
       ? "warn"
-      : "bad";
+      : NEUTRAL_STATES.includes(normalized)
+        ? "neutral"
+        : "bad";
   return (
     <span className={`status ${tone}`}>
       <i />

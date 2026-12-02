@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -457,8 +458,11 @@ async def test_fast_completed_job_persists_ai_provenance_without_notification(mo
 
 async def test_backgrounded_job_notifies_once_and_respects_job_preference(monkeypatch) -> None:
     delivered: list[Alert] = []
+    delivery_threads: list[int] = []
 
     def fake_dispatch(db, alerts):
+        # Blocking provider delivery must never run on the API event loop thread.
+        delivery_threads.append(threading.get_ident())
         delivered.extend(alerts)
         return []
 
@@ -536,6 +540,7 @@ async def test_backgrounded_job_notifies_once_and_respects_job_preference(monkey
         assert notified.notification_id == notices[0].id
         assert len(notices[0].preview) <= NOTIFICATION_SUMMARY_LIMIT
         assert len(delivered) == 3
+        assert threading.get_ident() not in delivery_threads
         assert delivered[0].alert_type == "sense_job"
         assert delivered[0].message == notices[0].preview
         assert len(delivered[0].message) <= NOTIFICATION_SUMMARY_LIMIT
@@ -649,7 +654,10 @@ async def test_provider_failure_preserves_partial_and_releases_job(monkeypatch) 
         assert "Evidence gathered before disconnect" in response.content
 
 
-async def test_running_job_cancellation_preserves_partial_response(monkeypatch) -> None:
+@pytest.mark.parametrize("from_worker_thread", [False, True])
+async def test_running_job_cancellation_preserves_partial_response(
+    monkeypatch, from_worker_thread: bool
+) -> None:
     streaming = asyncio.Event()
 
     async def slow_stream(db, question, config, history):
@@ -695,11 +703,16 @@ async def test_running_job_cancellation_preserves_partial_response(monkeypatch) 
 
     task = asyncio.create_task(_run_job(job_id))
     await asyncio.wait_for(streaming.wait(), timeout=1)
-    with SessionLocal() as db:
-        job = db.get(AIJob, job_id)
-        assert job is not None
-        assert cancel_job(db, job) is True
-    await task
+
+    def cancel() -> bool:
+        with SessionLocal() as db:
+            job = db.get(AIJob, job_id)
+            assert job is not None
+            return cancel_job(db, job)
+
+    # Sync routes cancel from the threadpool, outside the job task's event loop.
+    assert (await asyncio.to_thread(cancel) if from_worker_thread else cancel()) is True
+    await asyncio.wait_for(task, timeout=2)
 
     with SessionLocal() as db:
         job = db.get(AIJob, job_id)
@@ -900,3 +913,99 @@ def test_job_viewer_requires_ownership_and_valid_presence(
         db.commit()
     assert authenticated_client.post(endpoint, json=payload).json() == {"visible": False}
     assert not _job_is_viewed(job_ids[0])
+
+
+def _failed_job_for_administrator() -> str:
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.username == "administrator"))
+        assert user is not None
+        conversation = AIConversation(title="Retry guard")
+        db.add(conversation)
+        db.flush()
+        message = AIMessage(
+            conversation_id=conversation.id,
+            timestamp=datetime.now(UTC),
+            role="user",
+            content="Explain the storage trend",
+            source="user",
+            references={},
+        )
+        db.add(message)
+        db.flush()
+        job = create_job(
+            db,
+            user.id,
+            conversation,
+            message,
+            "analysis",
+            {"provider": "openai_compatible", "model": "retry-model"},
+            [],
+        )
+        job.status = "failed"
+        job.completed_at = datetime.now(UTC)
+        db.commit()
+        return job.id
+
+
+def _cancel_queued_jobs() -> None:
+    with SessionLocal() as db:
+        for job in db.scalars(select(AIJob).where(AIJob.status == "queued")):
+            job.status = "cancelled"
+        db.commit()
+
+
+def test_retry_rejects_a_second_retry_of_the_same_attempt(
+    authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "serversense.api.ai.read_ai_config",
+        lambda db, include_secret=False: {
+            "provider": "openai_compatible",
+            "model": "retry-model",
+            "max_queued_jobs": 10,
+        },
+    )
+    _cancel_queued_jobs()
+    job_id = _failed_job_for_administrator()
+    try:
+        first = authenticated_client.post(f"/api/ai/jobs/{job_id}/retry")
+        assert first.status_code == 200
+        second = authenticated_client.post(f"/api/ai/jobs/{job_id}/retry")
+        assert second.status_code == 409
+        with SessionLocal() as db:
+            original = db.get(AIJob, job_id)
+            assert original is not None
+            attempts = list(
+                db.scalars(select(AIJob).where(AIJob.user_message_id == original.user_message_id))
+            )
+            assert len(attempts) == 2
+    finally:
+        _cancel_queued_jobs()
+
+
+def test_retry_respects_the_queue_limit(
+    authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "serversense.api.ai.read_ai_config",
+        lambda db, include_secret=False: {
+            "provider": "openai_compatible",
+            "model": "retry-model",
+            "max_queued_jobs": 1,
+        },
+    )
+    _cancel_queued_jobs()
+    blocker = _failed_job_for_administrator()
+    job_id = _failed_job_for_administrator()
+    try:
+        with SessionLocal() as db:
+            queued = db.get(AIJob, blocker)
+            assert queued is not None
+            # Counted as queued, but never picked up by the running job worker.
+            queued.status = "queued"
+            queued.cancel_requested = True
+            db.commit()
+        response = authenticated_client.post(f"/api/ai/jobs/{job_id}/retry")
+        assert response.status_code == 429
+    finally:
+        _cancel_queued_jobs()

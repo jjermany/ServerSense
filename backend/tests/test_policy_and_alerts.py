@@ -253,3 +253,187 @@ def test_inventory_and_alert_checks_do_not_materialize_retained_history() -> Non
             assert loaded.count(DiskSample) <= 2
     finally:
         engine.dispose()
+
+
+def _isolated_alert_db() -> tuple[object, Session]:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    return engine, Session(engine, expire_on_commit=False)
+
+
+def _storage(timestamp: datetime, free_bytes: int, total_bytes: int = 1_000) -> StorageSample:
+    return StorageSample(
+        timestamp=timestamp,
+        total_bytes=total_bytes,
+        used_bytes=max(0, total_bytes - free_bytes),
+        free_bytes=free_bytes,
+        source="test",
+    )
+
+
+def _alerts(db: Session, fingerprint: str) -> list[Alert]:
+    return list(db.query(Alert).filter(Alert.fingerprint == fingerprint).order_by(Alert.id).all())
+
+
+def test_alert_resolves_when_condition_clears_and_recurrence_creates_new_alert() -> None:
+    engine, db = _isolated_alert_db()
+    now = datetime.now(UTC)
+    try:
+        db.add(_storage(now - timedelta(minutes=10), free_bytes=50))
+        db.commit()
+        first = evaluate_alerts(db)
+        assert [alert.fingerprint for alert in first] == ["storage-low"]
+        # Deduplicated while the condition remains active.
+        assert evaluate_alerts(db) == []
+        assert len(_alerts(db, "storage-low")) == 1
+
+        db.add(_storage(now - timedelta(minutes=5), free_bytes=500))
+        db.commit()
+        assert evaluate_alerts(db) == []
+        (resolved,) = _alerts(db, "storage-low")
+        assert resolved.active is False
+        assert resolved.resolved_at is not None
+
+        db.add(_storage(now, free_bytes=40))
+        db.commit()
+        recurrence = evaluate_alerts(db)
+        assert [alert.fingerprint for alert in recurrence] == ["storage-low"]
+        history = _alerts(db, "storage-low")
+        assert len(history) == 2
+        assert history[0].active is False and history[1].active is True
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_dismissed_active_alert_does_not_silence_a_later_recurrence() -> None:
+    engine, db = _isolated_alert_db()
+    now = datetime.now(UTC)
+    try:
+        db.add(_storage(now - timedelta(minutes=10), free_bytes=50))
+        db.commit()
+        (alert,) = evaluate_alerts(db)
+        alert.dismissed_at = now
+        db.commit()
+        # Still active and dismissed: deduplicated, not re-created.
+        assert evaluate_alerts(db) == []
+
+        db.add(_storage(now - timedelta(minutes=5), free_bytes=500))
+        db.commit()
+        evaluate_alerts(db)
+        db.add(_storage(now, free_bytes=50))
+        db.commit()
+        recurrence = evaluate_alerts(db)
+
+        assert len(recurrence) == 1
+        assert recurrence[0].dismissed_at is None
+        dismissed = _alerts(db, "storage-low")[0]
+        # The dismissed record remains for history and deduplication.
+        assert dismissed.dismissed_at is not None
+        assert dismissed.active is False
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_zero_capacity_storage_sample_does_not_create_low_space_alert() -> None:
+    engine, db = _isolated_alert_db()
+    try:
+        db.add(_storage(datetime.now(UTC), free_bytes=0, total_bytes=0))
+        db.commit()
+        assert [a for a in evaluate_alerts(db) if a.alert_type == "storage_low"] == []
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_disk_alerts_resolve_only_from_current_disk_measurements() -> None:
+    engine, db = _isolated_alert_db()
+    now = datetime.now(UTC)
+
+    def disk(timestamp: datetime, temperature: float | None, smart: str) -> DiskSample:
+        return DiskSample(
+            timestamp=timestamp,
+            disk_id="disk1",
+            name="Disk 1",
+            role="data",
+            total_bytes=1000,
+            used_bytes=500,
+            temperature_c=temperature,
+            smart_status=smart,
+            smart_attributes={},
+        )
+
+    try:
+        db.add(disk(now - timedelta(minutes=10), 60, "warning"))
+        db.commit()
+        created = {alert.fingerprint for alert in evaluate_alerts(db)}
+        assert created == {"smart-disk1", "temperature-disk1"}
+
+        # A disk sample without a temperature reading cannot resolve the hot-disk alert.
+        db.add(disk(now - timedelta(minutes=5), None, "healthy"))
+        db.commit()
+        evaluate_alerts(db)
+        assert _alerts(db, "temperature-disk1")[0].active is True
+        assert _alerts(db, "smart-disk1")[0].active is False
+
+        db.add(disk(now, 35, "healthy"))
+        db.commit()
+        evaluate_alerts(db)
+        assert _alerts(db, "temperature-disk1")[0].active is False
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_disk_alerts_are_not_resolved_without_a_disk_snapshot() -> None:
+    engine, db = _isolated_alert_db()
+    try:
+        db.add(
+            Alert(
+                alert_type="disk_temperature",
+                severity="warning",
+                title="Disk is hot",
+                message="Hot",
+                fingerprint="temperature-disk9",
+                data={},
+            )
+        )
+        db.commit()
+        evaluate_alerts(db)
+        assert _alerts(db, "temperature-disk9")[0].active is True
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_stopped_container_alert_resolves_after_running_sample_and_can_recur() -> None:
+    engine, db = _isolated_alert_db()
+    now = datetime.now(UTC)
+    try:
+        db.add_all(
+            [
+                _docker_sample(now - timedelta(minutes=40), "exited"),
+                _docker_sample(now - timedelta(minutes=30), "exited"),
+            ]
+        )
+        db.commit()
+        assert [a.fingerprint for a in evaluate_alerts(db)] == ["container-appdata"]
+
+        db.add(_docker_sample(now - timedelta(minutes=25), "running"))
+        db.commit()
+        assert evaluate_alerts(db) == []
+        assert _alerts(db, "container-appdata")[0].active is False
+
+        # Stopped again, but still inside the 10-minute grace period.
+        db.add(_docker_sample(now - timedelta(minutes=20), "exited"))
+        db.commit()
+        assert evaluate_alerts(db) == []
+
+        db.add(_docker_sample(now - timedelta(minutes=5), "exited"))
+        db.commit()
+        assert [a.fingerprint for a in evaluate_alerts(db)] == ["container-appdata"]
+        assert len(_alerts(db, "container-appdata")) == 2
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]

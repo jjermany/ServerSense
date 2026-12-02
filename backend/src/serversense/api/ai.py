@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, desc, func, or_, select, update
+from sqlalchemy import delete, desc, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from serversense.db import SessionLocal, get_db
@@ -167,6 +167,12 @@ def _persist_direct(
     return conversation, assistant
 
 
+def _require_queue_capacity(db: Session, config: dict[str, Any]) -> None:
+    queued = int(db.scalar(select(func.count(AIJob.id)).where(AIJob.status == "queued")) or 0)
+    if queued >= int(config.get("max_queued_jobs", 10)):
+        raise HTTPException(429, "The SENSE queue is full; try again after an active job finishes")
+
+
 def _enqueue(
     db: Session,
     user: User,
@@ -180,9 +186,7 @@ def _enqueue(
             409,
             "This question needs SENSE AI for reasoning, but no model is configured. Current factual telemetry questions still work without AI.",
         )
-    queued = int(db.scalar(select(func.count(AIJob.id)).where(AIJob.status == "queued")) or 0)
-    if queued >= int(config.get("max_queued_jobs", 10)):
-        raise HTTPException(429, "The SENSE queue is full; try again after an active job finishes")
+    _require_queue_capacity(db, config)
     history = _history(db, conversation, int(config.get("max_context_chars", 30_000)) // 3)
     references = _recent_references(db, conversation)
     conversation = conversation or _new_conversation(db, payload.message)
@@ -491,6 +495,10 @@ def update_job_notification(
 def retry_job(
     job_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)
 ) -> dict[str, Any]:
+    # Serialize concurrent retry clicks so one attempt can be superseded only once.
+    # No model or network I/O runs in this request transaction.
+    db.rollback()
+    db.execute(text("BEGIN IMMEDIATE"))
     original = db.get(AIJob, job_id)
     if not original or original.user_id != user.id:
         raise HTTPException(404, "SENSE job not found")
@@ -500,7 +508,18 @@ def retry_job(
     conversation = db.get(AIConversation, original.conversation_id)
     if not message or not conversation:
         raise HTTPException(409, "The original conversation is unavailable")
+    newer_attempt = db.scalar(
+        select(AIJob.id)
+        .where(
+            AIJob.user_message_id == original.user_message_id,
+            AIJob.created_at > original.created_at,
+        )
+        .limit(1)
+    )
+    if newer_attempt is not None:
+        raise HTTPException(409, "This request has already been retried")
     config = read_ai_config(db, include_secret=True)
+    _require_queue_capacity(db, config)
     retried = create_job(
         db,
         user.id,

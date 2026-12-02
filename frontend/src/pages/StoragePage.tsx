@@ -164,7 +164,7 @@ export default function StoragePage() {
                 stroke="#626d7e"
               />
               <YAxis
-                tickFormatter={(v) => `${(v / 1e12).toFixed(0)}T`}
+                tickFormatter={(v: number) => formatBytes(v, 0)}
                 stroke="#626d7e"
               />
               <Tooltip

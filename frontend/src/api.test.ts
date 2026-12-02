@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_REQUEST_TIMEOUT_MS, api, formatBytes } from "./api";
+import { API_REQUEST_TIMEOUT_MS, LONG_API_REQUEST_TIMEOUT_MS, SESSION_EXPIRED_EVENT, api, formatBytes, requestTimeoutMs } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -84,5 +84,28 @@ describe("api", () => {
     await vi.advanceTimersByTimeAsync(API_REQUEST_TIMEOUT_MS);
     await request;
     vi.useRealTimers();
+  });
+  it("signals an expired session for non-auth requests only", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401, json: () => Promise.resolve({ detail: "Not authenticated" }) }));
+    const expired = vi.fn();
+    window.addEventListener(SESSION_EXPIRED_EVENT, expired);
+    try {
+      await expect(api("/api/dashboard")).rejects.toThrow("Not authenticated");
+      expect(expired).toHaveBeenCalledTimes(1);
+      await expect(api("/api/auth/me")).rejects.toThrow("Not authenticated");
+      expect(expired).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
+    }
+  });
+
+  it("allows slow connection tests, model discovery and backups more time", () => {
+    expect(requestTimeoutMs("/api/settings/ai/test?target=fallback")).toBe(LONG_API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/settings/ai/models")).toBe(LONG_API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/settings/ai/codex/models")).toBe(LONG_API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/integrations/3/test")).toBe(LONG_API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/system/backup")).toBe(LONG_API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/dashboard")).toBe(API_REQUEST_TIMEOUT_MS);
+    expect(requestTimeoutMs("/api/storage/history?range=90d")).toBe(API_REQUEST_TIMEOUT_MS);
   });
 });

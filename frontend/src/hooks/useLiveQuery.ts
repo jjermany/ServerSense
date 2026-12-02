@@ -29,6 +29,13 @@ export function useLiveQuery<T>(
     () => liveDataCache.get(path) as T | undefined,
   );
   const [error, setError] = useState("");
+  const [currentPath, setCurrentPath] = useState(path);
+  if (currentPath !== path) {
+    // Never show data or an error that belongs to the previous path.
+    setCurrentPath(path);
+    setData(liveDataCache.get(path) as T | undefined);
+    setError("");
+  }
   const [refreshVersion, setRefreshVersion] = useState(0);
   const refresh = useCallback(() => setRefreshVersion((value) => value + 1), []);
   const updateData = useCallback(

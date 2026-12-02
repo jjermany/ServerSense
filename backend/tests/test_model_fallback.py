@@ -324,3 +324,127 @@ def test_failed_job_stream_without_output_does_not_load_a_null_message(
     assert response.status_code == 200
     assert "event: terminal" in response.text
     assert "Provider unavailable before output." in response.text
+
+
+def _save_live_ai(values: dict[str, Any]) -> None:
+    with SessionLocal() as db:
+        row = db.get(Setting, "ai")
+        if row:
+            row.value = values
+        else:
+            db.add(Setting(key="ai", value=values, secret=True))
+        db.commit()
+
+
+def _snapshot_job(snapshot: dict[str, Any]) -> str:
+    job_id = create_job()
+    with SessionLocal() as db:
+        job = db.get(AIJob, job_id)
+        assert job
+        job.provider = str(snapshot.get("provider", job.provider))
+        job.config_snapshot = dict(job.config_snapshot) | snapshot
+        db.commit()
+    return job_id
+
+
+PRIMARY_SNAPSHOT = {
+    "provider": "openai_compatible",
+    "endpoint": "http://queued.test",
+    "fallback_provider": "disabled",
+}
+
+
+async def test_live_primary_credential_is_never_sent_to_a_changed_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id = _snapshot_job(PRIMARY_SNAPSHOT)
+    _save_live_ai(
+        CONFIG
+        | {
+            "provider": "openai_compatible",
+            "endpoint": "http://changed.test",
+            "fallback_provider": "disabled",
+            "api_key_encrypted": encrypt_secret("changed-endpoint-secret"),
+        }
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def stream(
+        db: Any, question: str, config: dict[str, Any], history: Any
+    ) -> AsyncIterator[ChatEvent]:
+        calls.append(dict(config))
+        yield ChatEvent("complete", "Answer", model="primary")
+
+    monkeypatch.setattr(sense_jobs, "chat_stream", stream)
+    await sense_jobs._run_job(job_id)
+    assert calls == []
+    with SessionLocal() as db:
+        job = db.get(AIJob, job_id)
+        assert job and job.status == "failed"
+        assert "connection settings changed after this job was queued" in job.error
+        assert "changed-endpoint-secret" not in job.error
+        assert "changed.test" not in job.error
+
+
+async def test_live_credential_is_used_when_queued_provider_and_endpoint_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id = _snapshot_job(PRIMARY_SNAPSHOT | {"endpoint": "http://queued.test/"})
+    _save_live_ai(
+        CONFIG
+        | {
+            "provider": "openai_compatible",
+            "endpoint": "http://queued.test",
+            "model": "changed-model",
+            "fallback_provider": "disabled",
+            "api_key_encrypted": encrypt_secret("rotated-secret"),
+        }
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def stream(
+        db: Any, question: str, config: dict[str, Any], history: Any
+    ) -> AsyncIterator[ChatEvent]:
+        calls.append(dict(config))
+        yield ChatEvent("complete", "Answer", model=str(config["model"]))
+
+    monkeypatch.setattr(sense_jobs, "chat_stream", stream)
+    await sense_jobs._run_job(job_id)
+    assert len(calls) == 1
+    assert calls[0]["api_key"] == "rotated-secret"
+    assert calls[0]["model"] == "primary"
+    with SessionLocal() as db:
+        job = db.get(AIJob, job_id)
+        assert job and job.status == "completed"
+
+
+async def test_live_fallback_credential_is_never_sent_to_a_changed_fallback_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Primary is unchanged; the fallback endpoint changed after queueing.
+    job_id = create_job()
+    _save_live_ai(
+        CONFIG
+        | {
+            "fallback_endpoint": "http://changed-backup.test",
+            "fallback_api_key_encrypted": encrypt_secret("changed-backup-secret"),
+        }
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def stream(
+        db: Any, question: str, config: dict[str, Any], history: Any
+    ) -> AsyncIterator[ChatEvent]:
+        calls.append(dict(config))
+        raise codex.limit_error([], "UTC")
+        yield ChatEvent("complete")
+
+    monkeypatch.setattr(sense_jobs, "chat_stream", stream)
+    await sense_jobs._run_job(job_id)
+    assert all(call.get("api_key") != "changed-backup-secret" for call in calls)
+    assert all(call.get("fallback_api_key") != "changed-backup-secret" for call in calls)
+    with SessionLocal() as db:
+        job = db.get(AIJob, job_id)
+        assert job and job.status == "failed"
+        assert "connection settings changed after this job was queued" in job.error
+        assert "changed-backup-secret" not in job.error
