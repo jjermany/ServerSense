@@ -583,7 +583,14 @@ def _apply_exact_media_totals(
         group["events"] = {}
         group["known_import_bytes"] = 0
         group["explicit_upgrade_deletions"] = 0
-    for instance_name, provider, event_type, count, total_bytes, upgrade_deletions in aggregates:
+    for aggregate in aggregates:
+        # SQLAlchemy 2.1 types aggregate columns as object; normalize explicitly.
+        instance_name = str(aggregate[0])
+        provider = aggregate[1]
+        event_type = str(aggregate[2])
+        count = int(aggregate[3] or 0)
+        total_bytes = int(aggregate[4] or 0)
+        upgrade_deletions = int(aggregate[5] or 0)
         group = instances.setdefault(
             instance_name,
             {
@@ -597,10 +604,10 @@ def _apply_exact_media_totals(
                 "upgrade_deletions_without_matching_import": 0,
             },
         )
-        group["events"][event_type] = group["events"].get(event_type, 0) + int(count)
+        group["events"][event_type] = group["events"].get(event_type, 0) + count
         if event_type == "imported":
-            group["known_import_bytes"] += int(total_bytes)
-        group["explicit_upgrade_deletions"] += int(upgrade_deletions)
+            group["known_import_bytes"] += total_bytes
+        group["explicit_upgrade_deletions"] += upgrade_deletions
     paired_by_instance: dict[str, int] = {}
     for row in rows:
         if row.id in paired_deletions:

@@ -119,7 +119,7 @@ def downsampled_storage_samples(
             func.row_number()
             .over(
                 partition_by=bucket,
-                order_by=(desc(StorageSample.timestamp), desc(StorageSample.id)),
+                order_by=(StorageSample.timestamp.desc(), StorageSample.id.desc()),
             )
             .label("position"),
         )
