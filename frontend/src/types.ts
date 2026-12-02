@@ -36,6 +36,7 @@ export type Alert = {
   active?: boolean;
   acknowledged_at?: string | null;
   dismissed_at?: string | null;
+  resolved_at?: string | null;
 };
 export type Pool = {
   name: string;

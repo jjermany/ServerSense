@@ -20,9 +20,10 @@ import {
 } from "lucide-react";
 import { api, formatBytes, formatRate } from "../api";
 import type { Dashboard, DashboardSummaryStatus, StoragePoint } from "../types";
-import { Card, Metric, PageHeader, Status } from "../components/UI";
+import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
 import {
   SLOW_REFRESH_INTERVAL_MS,
+  combineStaleness,
   useLiveQuery,
 } from "../hooks/useLiveQuery";
 import {
@@ -35,7 +36,7 @@ import { useTimeZone } from "../timeZoneContext";
 
 export default function DashboardPage() {
   const { timeZone: configuredTimeZone } = useTimeZone();
-  const { data, error: liveError, refresh, setData } = useLiveQuery<Dashboard>("/api/dashboard");
+  const { data, error: liveError, stale, lastUpdatedAt, refresh, setData } = useLiveQuery<Dashboard>("/api/dashboard");
   const [requestingSummary, setRequestingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const refreshSummary = async () => {
@@ -51,10 +52,12 @@ export default function DashboardPage() {
       setRequestingSummary(false);
     }
   };
-  const { data: history = [], error: historyError } = useLiveQuery<StoragePoint[]>(
+  const historyQuery = useLiveQuery<StoragePoint[]>(
     "/api/storage/history?range=90d",
     SLOW_REFRESH_INTERVAL_MS,
   );
+  const { data: history = [], error: historyError } = historyQuery;
+  const staleness = combineStaleness([{ stale, lastUpdatedAt, refresh }, historyQuery]);
   if (liveError && !data)
     return (
       <div className="page">
@@ -103,6 +106,7 @@ export default function DashboardPage() {
           </div>
         </div>
       </PageHeader>
+      <StaleNotice {...staleness} />
       {data.demo_mode && (
         <div className="demo-banner">
           <span>DEMO</span> You’re viewing realistic simulated Unraid telemetry.
@@ -314,21 +318,28 @@ export default function DashboardPage() {
           <div className="disk-list">
             {data.disks.slice(0, 5).map((disk) => (
               <div className="disk-row" key={disk.id}>
-                <HardDrive size={19} />
+                <HardDrive size={19} aria-hidden="true" />
                 <div>
                   <b>{disk.name}</b>
                   <small>
                     {disk.role} · {formatBytes(disk.total_bytes, 0)}
                   </small>
                 </div>
-                <div className="bar">
+                <div
+                  className="bar"
+                  role="img"
+                  aria-label={`${disk.total_bytes ? ((disk.used_bytes / disk.total_bytes) * 100).toFixed(0) : 0}% used`}
+                >
                   <i
                     style={{
-                      width: `${(disk.used_bytes / disk.total_bytes) * 100}%`,
+                      width: `${disk.total_bytes ? (disk.used_bytes / disk.total_bytes) * 100 : 0}%`,
                     }}
                   />
                 </div>
-                <span>{disk.temperature_c ?? "—"}°</span>
+                <span>
+                  <span className="sr-only">Temperature </span>
+                  {disk.temperature_c != null ? `${disk.temperature_c}°` : "—"}
+                </span>
                 <Status value={disk.smart_status} />
               </div>
             ))}

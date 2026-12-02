@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 
 from serversense.config import get_settings
@@ -19,20 +19,22 @@ from serversense.models import (
     MetricSample,
     Setting,
 )
-from serversense.services.forecasting import calculate_all
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.permissions import ActionRequest, ActionRisk, policy
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
-    current_storage_samples,
+    current_storage_forecasts,
     latest_storage_sample,
     storage_scope,
+    storage_window_summary,
 )
 from serversense.services.timezones import format_local_datetime, local_time, time_zone_details
 
 ToolHandler = Callable[[Session, dict[str, Any]], dict[str, Any]]
+STORAGE_HISTORY_TOOL_LIMIT = 500
 UPGRADE_PAIR_WINDOW = timedelta(minutes=10)
 UPGRADE_GRAB_LOOKBACK = timedelta(days=30)
+MEDIA_EVIDENCE_LIMIT = 5000
 
 
 def _elapsed_since(value: datetime | None) -> int | None:
@@ -128,8 +130,9 @@ def storage_history(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         if local_today
         else datetime.now(UTC) - timedelta(days=days)
     )
-    rows = current_storage_samples(db, since=cutoff)
-    first = rows[0] if rows else None
+    sample_count, first, rows = storage_window_summary(
+        db, since=cutoff, limit=STORAGE_HISTORY_TOOL_LIMIT
+    )
     last = rows[-1] if rows else None
     used_bytes_change = last.used_bytes - first.used_bytes if first and last else None
     return {
@@ -137,7 +140,9 @@ def storage_history(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         "period": "configured_timezone_today" if local_today else "rolling_days",
         "window_start_utc": cutoff.isoformat(),
         "storage_scope": storage_scope(rows[-1]) if rows else None,
-        "sample_count": len(rows),
+        "sample_count": sample_count,
+        "returned_sample_count": len(rows),
+        "samples_truncated": sample_count > len(rows),
         "first_sampled_at_local_display": format_local_datetime(db, first.timestamp)
         if first
         else None,
@@ -162,14 +167,13 @@ def storage_history(db: Session, args: dict[str, Any]) -> dict[str, Any]:
                 "used_bytes": x.used_bytes,
                 "free_bytes": x.free_bytes,
             }
-            for x in rows[-500:]
+            for x in rows
         ],
     }
 
 
 def storage_forecast(db: Session, _: dict[str, Any]) -> dict[str, Any]:
-    rows = current_storage_samples(db, window_days=90)
-    latest = rows[-1] if rows else None
+    latest, forecasts = current_storage_forecasts(db)
     return {
         "current": {
             "total_bytes": latest.total_bytes,
@@ -188,7 +192,7 @@ def storage_forecast(db: Session, _: dict[str, Any]) -> dict[str, Any]:
                 if item.exhaustion_date
                 else None
             }
-            for item in calculate_all(rows)
+            for item in forecasts
         ],
     }
 
@@ -278,7 +282,24 @@ def recent_alerts(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _media_rows(db: Session, args: dict[str, Any]) -> tuple[int, datetime, list[MediaActivity]]:
+@dataclass(frozen=True)
+class _MediaEvidence:
+    days: int
+    cutoff: datetime
+    rows: list[MediaActivity]
+    truncated: bool
+
+
+def _media_filters(args: dict[str, Any]) -> list[Any]:
+    conditions: list[Any] = []
+    if args.get("provider"):
+        conditions.append(MediaActivity.provider == args["provider"])
+    if args.get("instance"):
+        conditions.append(MediaActivity.instance_name == args["instance"])
+    return conditions
+
+
+def _media_rows(db: Session, args: dict[str, Any]) -> _MediaEvidence:
     days = min(max(int(args.get("days", 30)), 1), 365)
     local_today = bool(args.get("today", False))
     cutoff = (
@@ -289,12 +310,21 @@ def _media_rows(db: Session, args: dict[str, Any]) -> tuple[int, datetime, list[
     # Load bounded precursor evidence before applying the requested reporting
     # period or event filter. Otherwise an import-only request hides the grab
     # and Upgrade deletion needed to classify that import.
-    query = select(MediaActivity).where(MediaActivity.occurred_at >= cutoff - UPGRADE_GRAB_LOOKBACK)
-    if args.get("provider"):
-        query = query.where(MediaActivity.provider == args["provider"])
-    if args.get("instance"):
-        query = query.where(MediaActivity.instance_name == args["instance"])
-    return days, cutoff, list(db.scalars(query.order_by(desc(MediaActivity.occurred_at))))
+    # The newest MEDIA_EVIDENCE_LIMIT rows are kept, so truncation drops the
+    # oldest precursor evidence first and is always reported explicitly.
+    query = select(MediaActivity).where(
+        MediaActivity.occurred_at >= cutoff - UPGRADE_GRAB_LOOKBACK, *_media_filters(args)
+    )
+    rows = list(
+        db.scalars(
+            query.order_by(desc(MediaActivity.occurred_at), desc(MediaActivity.id)).limit(
+                MEDIA_EVIDENCE_LIMIT + 1
+            )
+        )
+    )
+    return _MediaEvidence(
+        days, cutoff, rows[:MEDIA_EVIDENCE_LIMIT], len(rows) > MEDIA_EVIDENCE_LIMIT
+    )
 
 
 def _media_identity(row: MediaActivity) -> tuple[Any, ...]:
@@ -331,54 +361,76 @@ class _UpgradeChain:
 
 
 def _upgrade_pairs(rows: list[MediaActivity]) -> dict[int, _UpgradeChain]:
-    deletions = [row for row in rows if row.event_type == "file_deleted" and row.is_upgrade]
-    grabs = [row for row in rows if row.event_type == "grabbed"]
+    """Pair each provider Upgrade deletion with one replacement import.
+
+    Evidence is evaluated chronologically and one-to-one within the same
+    integration and media identity. A deletion may only pair with an import
+    that follows it within the pairing window and before the next Upgrade
+    deletion of the same item. An import corroborated by an earlier matching
+    grab (grab -> Upgrade deletion -> import) is preferred; otherwise the
+    nearest following import is used, so a later plain re-import cannot take
+    the replacement's place.
+    """
+    # Same-instant events follow the provider's causal order: grab, deletion, import.
+    rank = {"grabbed": 0, "file_deleted": 1, "imported": 2}
+    ordered = sorted(
+        rows,
+        key=lambda row: (_aware_datetime(row.occurred_at), rank.get(row.event_type, 3), row.id),
+    )
+    position = {row.id: index for index, row in enumerate(ordered)}
+    deletions = [row for row in ordered if row.event_type == "file_deleted" and row.is_upgrade]
+    imports = [row for row in ordered if row.event_type == "imported"]
+    grabs = [row for row in ordered if row.event_type == "grabbed"]
     pairs: dict[int, _UpgradeChain] = {}
-    used_deletions: set[int] = set()
+    used_imports: set[int] = set()
     used_grabs: set[int] = set()
-    for imported in (row for row in rows if row.event_type == "imported"):
+
+    def matching_grab(deleted: MediaActivity, imported: MediaActivity) -> MediaActivity | None:
+        deleted_at = _aware_datetime(deleted.occurred_at)
         candidates = [
-            deleted
-            for deleted in deletions
-            if deleted.id not in used_deletions
+            grabbed
+            for grabbed in grabs
+            if grabbed.id not in used_grabs
+            and position[grabbed.id] < position[deleted.id]
+            and _same_media(imported, grabbed)
+            and grabbed.download_id_hash is not None
+            and grabbed.download_id_hash == imported.download_id_hash
+            and _same_quality(imported, grabbed)
+            and deleted_at - _aware_datetime(grabbed.occurred_at) <= UPGRADE_GRAB_LOOKBACK
+        ]
+        # Candidates are chronological, so the last one is the nearest grab.
+        return candidates[-1] if candidates else None
+
+    for index, deleted in enumerate(deletions):
+        deleted_at = _aware_datetime(deleted.occurred_at)
+        next_deletion = next(
+            (later for later in deletions[index + 1 :] if _same_media(deleted, later)),
+            None,
+        )
+        boundary = position[next_deletion.id] if next_deletion is not None else len(ordered)
+        candidates = [
+            imported
+            for imported in imports
+            if imported.id not in used_imports
+            and position[deleted.id] < position[imported.id] < boundary
             and _same_media(imported, deleted)
             and timedelta(0)
-            <= _aware_datetime(imported.occurred_at) - _aware_datetime(deleted.occurred_at)
+            <= _aware_datetime(imported.occurred_at) - deleted_at
             <= UPGRADE_PAIR_WINDOW
         ]
-        if candidates:
-            deleted = min(
-                candidates,
-                key=lambda row: (
-                    _aware_datetime(imported.occurred_at) - _aware_datetime(row.occurred_at)
-                ),
-            )
-            grabbed_candidates = [
-                grabbed
-                for grabbed in grabs
-                if grabbed.id not in used_grabs
-                and _same_media(imported, grabbed)
-                and grabbed.download_id_hash is not None
-                and grabbed.download_id_hash == imported.download_id_hash
-                and _same_quality(imported, grabbed)
-                and timedelta(0)
-                <= _aware_datetime(deleted.occurred_at) - _aware_datetime(grabbed.occurred_at)
-                <= UPGRADE_GRAB_LOOKBACK
-            ]
-            grabbed = (
-                min(
-                    grabbed_candidates,
-                    key=lambda row: (
-                        _aware_datetime(deleted.occurred_at) - _aware_datetime(row.occurred_at)
-                    ),
-                )
-                if grabbed_candidates
-                else None
-            )
-            pairs[imported.id] = _UpgradeChain(deleted=deleted, grabbed=grabbed)
-            used_deletions.add(deleted.id)
-            if grabbed is not None:
-                used_grabs.add(grabbed.id)
+        if not candidates:
+            continue
+        chosen = candidates[0]
+        grabbed = None
+        for imported in candidates:
+            corroborating = matching_grab(deleted, imported)
+            if corroborating is not None:
+                chosen, grabbed = imported, corroborating
+                break
+        pairs[chosen.id] = _UpgradeChain(deleted=deleted, grabbed=grabbed)
+        used_imports.add(chosen.id)
+        if grabbed is not None:
+            used_grabs.add(grabbed.id)
     return pairs
 
 
@@ -399,7 +451,8 @@ def _aware_datetime(value: datetime) -> datetime:
 
 
 def media_activity_summary(db: Session, args: dict[str, Any]) -> dict[str, Any]:
-    days, cutoff, evidence_rows = _media_rows(db, args)
+    evidence = _media_rows(db, args)
+    days, cutoff, evidence_rows = evidence.days, evidence.cutoff, evidence.rows
     rows = [row for row in evidence_rows if _aware_datetime(row.occurred_at) >= cutoff]
     upgrade_pairs = _upgrade_pairs(evidence_rows)
     paired_deletions = {chain.deleted.id for chain in upgrade_pairs.values()}
@@ -433,6 +486,8 @@ def media_activity_summary(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             group["explicit_upgrade_deletions"] += 1
             if row.id not in paired_deletions:
                 group["upgrade_deletions_without_matching_import"] += 1
+    if evidence.truncated:
+        _apply_exact_media_totals(db, args, cutoff, instances, paired_deletions, rows)
     for group in instances.values():
         group["known_upgrade_net_display"] = _signed_bytes_display(group["known_upgrade_net_bytes"])
     confirmed = [row for row in rows if row.event_type == "imported" and row.id in upgrade_pairs]
@@ -448,14 +503,26 @@ def media_activity_summary(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         }
         for row in confirmed[:100]
     ]
-    storage = current_storage_samples(db, since=cutoff)
-    measured_change = storage[-1].used_bytes - storage[0].used_bytes if len(storage) >= 2 else None
+    storage_count, storage_first, storage_newest = storage_window_summary(db, since=cutoff, limit=1)
+    measured_change = (
+        storage_newest[-1].used_bytes - storage_first.used_bytes
+        if storage_count >= 2 and storage_first is not None and storage_newest
+        else None
+    )
     return {
         "days": days,
         "period": "configured_timezone_today" if args.get("today", False) else "rolling_days",
         "instances": instances,
         "confirmed_upgrade_titles": upgrade_titles,
         "upgrade_titles_truncated": len(confirmed) > len(upgrade_titles),
+        "upgrade_evidence_truncated": evidence.truncated,
+        "upgrade_evidence_truncation_note": (
+            f"Only the newest {MEDIA_EVIDENCE_LIMIT} history records were paired. Event counts, "
+            "known_import_bytes and explicit_upgrade_deletions cover the whole period; confirmed "
+            "upgrade counts and net sizes are lower bounds."
+        )
+        if evidence.truncated
+        else None,
         "measured_storage_change_bytes": measured_change,
         "quality_upgrade_definition": (
             "confirmed_quality_upgrades counts imports paired one-to-one with a provider deletion "
@@ -482,8 +549,71 @@ def media_activity_summary(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _apply_exact_media_totals(
+    db: Session,
+    args: dict[str, Any],
+    cutoff: datetime,
+    instances: dict[str, dict[str, Any]],
+    paired_deletions: set[int],
+    rows: list[MediaActivity],
+) -> None:
+    """Replace event totals with exact aggregates when row evidence was bounded.
+
+    Event counts, gross import bytes and explicit Upgrade deletions are
+    independent of pairing, so they are computed in SQL over the whole
+    reporting period. Paired upgrade values cover only the bounded evidence and
+    are labeled through upgrade_evidence_truncated.
+    """
+    is_upgrade_deletion = (
+        MediaActivity.event_type == "file_deleted"
+    ) & MediaActivity.is_upgrade.is_(True)
+    aggregates = db.execute(
+        select(
+            MediaActivity.instance_name,
+            MediaActivity.provider,
+            MediaActivity.event_type,
+            func.count(MediaActivity.id),
+            func.coalesce(func.sum(MediaActivity.bytes), 0),
+            func.coalesce(func.sum(case((is_upgrade_deletion, 1), else_=0)), 0),
+        )
+        .where(MediaActivity.occurred_at >= cutoff, *_media_filters(args))
+        .group_by(MediaActivity.instance_name, MediaActivity.provider, MediaActivity.event_type)
+    ).all()
+    for group in instances.values():
+        group["events"] = {}
+        group["known_import_bytes"] = 0
+        group["explicit_upgrade_deletions"] = 0
+    for instance_name, provider, event_type, count, total_bytes, upgrade_deletions in aggregates:
+        group = instances.setdefault(
+            instance_name,
+            {
+                "provider": provider,
+                "events": {},
+                "known_import_bytes": 0,
+                "confirmed_quality_upgrades": 0,
+                "known_upgrade_net_bytes": 0,
+                "upgrade_unknown_size_count": 0,
+                "explicit_upgrade_deletions": 0,
+                "upgrade_deletions_without_matching_import": 0,
+            },
+        )
+        group["events"][event_type] = group["events"].get(event_type, 0) + int(count)
+        if event_type == "imported":
+            group["known_import_bytes"] += int(total_bytes)
+        group["explicit_upgrade_deletions"] += int(upgrade_deletions)
+    paired_by_instance: dict[str, int] = {}
+    for row in rows:
+        if row.id in paired_deletions:
+            paired_by_instance[row.instance_name] = paired_by_instance.get(row.instance_name, 0) + 1
+    for name, group in instances.items():
+        group["upgrade_deletions_without_matching_import"] = max(
+            0, group["explicit_upgrade_deletions"] - paired_by_instance.get(name, 0)
+        )
+
+
 def media_activity_items(db: Session, args: dict[str, Any]) -> dict[str, Any]:
-    days, cutoff, rows = _media_rows(db, args)
+    media_evidence = _media_rows(db, args)
+    days, cutoff, rows = media_evidence.days, media_evidence.cutoff, media_evidence.rows
     limit = min(max(int(args.get("limit", 25)), 1), 100)
     upgrade_pairs = _upgrade_pairs(rows)
     paired_deletions = {chain.deleted.id for chain in upgrade_pairs.values()}
@@ -599,7 +729,13 @@ def media_activity_items(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         "matched_count": len(activities),
         "returned_count": len(selected_activities),
         "truncated": len(activities) > len(selected_activities),
+        "evidence_truncated": media_evidence.truncated,
     }
+    if media_evidence.truncated:
+        result["evidence_truncation_note"] = (
+            f"Only the newest {MEDIA_EVIDENCE_LIMIT} history records in the evidence window were "
+            "examined; matched_count is a lower bound and older events or pairings may be missing."
+        )
     if args.get("upgrades_only", False):
         known_changes = [
             item["net_bytes_change"]

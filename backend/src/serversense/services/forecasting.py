@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from statistics import median
@@ -79,16 +79,27 @@ def calculate_forecast(samples: list[StorageSample], window_days: int) -> Foreca
 
     remaining = max(0, latest.free_bytes)
     days_remaining = remaining / rate
-    try:
-        exhaustion = datetime.now(UTC) + timedelta(days=days_remaining)
-    except OverflowError:
-        exhaustion = None
+    exhaustion = _exhaustion_from_now(days_remaining)
     span = (selected[-1].timestamp - selected[0].timestamp).total_seconds() / 86400
     coverage = min(1.0, span / window_days)
     confidence = "High" if len(selected) >= 20 and coverage >= 0.8 else "Moderate"
     if len(selected) < 8 or coverage < 0.35:
         confidence = "Low"
     return Forecast(window_days, rate, days_remaining, exhaustion, confidence, len(selected))
+
+
+def _exhaustion_from_now(days_remaining: float) -> datetime | None:
+    try:
+        return datetime.now(UTC) + timedelta(days=days_remaining)
+    except OverflowError:
+        return None
+
+
+def refresh_exhaustion(forecast: Forecast) -> Forecast:
+    """Re-anchor a cached forecast's exhaustion date to the current time."""
+    if forecast.days_remaining is None:
+        return forecast
+    return replace(forecast, exhaustion_date=_exhaustion_from_now(forecast.days_remaining))
 
 
 def calculate_all(samples: list[StorageSample]) -> list[Forecast]:

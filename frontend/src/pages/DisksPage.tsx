@@ -3,7 +3,7 @@ import { HardDrive, Thermometer } from "lucide-react";
 import { Link } from "react-router-dom";
 import { formatBytes } from "../api";
 import type { Disk } from "../types";
-import { Card, PageHeader, Status } from "../components/UI";
+import { Card, PageHeader, StaleNotice, Status } from "../components/UI";
 import {
   SLOW_REFRESH_INTERVAL_MS,
   useLiveQuery,
@@ -13,7 +13,7 @@ import { useTimeZone } from "../timeZoneContext";
 
 export default function DisksPage() {
   const { timeZone } = useTimeZone();
-  const { data: disks, error, refresh } = useLiveQuery<Disk[]>(
+  const { data: disks, error, stale, lastUpdatedAt, refresh } = useLiveQuery<Disk[]>(
     "/api/disks",
     SLOW_REFRESH_INTERVAL_MS,
   );
@@ -35,7 +35,15 @@ export default function DisksPage() {
               : "Waiting for the first telemetry sample…"}
         </span>
       </PageHeader>
-      {error && <div className="form-error">{error}</div>}
+      {error && (
+        <div className="form-error" role="alert">
+          {error}{" "}
+          <button type="button" className="secondary" onClick={refresh}>
+            Retry
+          </button>
+        </div>
+      )}
+      <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
       <div className="disk-cards">
         {rows.map((d) => (
           <Link

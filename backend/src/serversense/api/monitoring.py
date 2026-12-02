@@ -1,8 +1,8 @@
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import desc, select
+from sqlalchemy import CursorResult, desc, select, update
 from sqlalchemy.orm import Session
 
 from serversense.config import get_settings
@@ -26,17 +26,21 @@ from serversense.services.dashboard_insights import (
     latest_dashboard_summary,
     request_dashboard_summary,
 )
-from serversense.services.forecasting import calculate_all
 from serversense.services.jobs import wake_dashboard_summary
 from serversense.services.maintenance import create_backup, diagnostic_bundle
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
-    current_storage_samples,
+    current_storage_forecasts,
+    downsampled_storage_samples,
     latest_storage_sample,
     storage_scope,
 )
 from serversense.services.timezones import time_zone_details
+
+# Chart responses stay bounded at the minimum storage sampling interval; larger
+# windows keep the latest measured sample per equal time bucket.
+STORAGE_HISTORY_MAX_POINTS = 1000
 
 router = APIRouter(prefix="/api", tags=["monitoring"], dependencies=[Depends(current_user)])
 
@@ -83,11 +87,9 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def get_storage_forecast(db: Session) -> ForecastResponse:
-    samples = current_storage_samples(db, window_days=90)
-    if not samples:
+    latest, forecasts = current_storage_forecasts(db)
+    if latest is None:
         raise HTTPException(404, "No storage samples are available")
-    forecasts = calculate_all(samples)
-    latest = samples[-1]
     valid = [item for item in forecasts if item.days_remaining is not None]
     preferred = next(
         (item for item in valid if item.window_days == 30), valid[0] if valid else None
@@ -330,7 +332,7 @@ def storage_history(
             used_bytes=x.used_bytes,
             free_bytes=x.free_bytes,
         )
-        for x in current_storage_samples(db, since=since)
+        for x in downsampled_storage_samples(db, since=since, max_points=STORAGE_HISTORY_MAX_POINTS)
     ]
 
 
@@ -429,31 +431,55 @@ def docker_list(db: Session = Depends(get_db)) -> list[dict]:
     ]
 
 
+ALERT_LIST_LIMIT = 200
+
+
+def _alert_payload(alert: Alert) -> dict[str, Any]:
+    return {
+        "id": alert.id,
+        "type": alert.alert_type,
+        "severity": alert.severity,
+        "title": alert.title,
+        "message": alert.message,
+        "active": alert.active,
+        "acknowledged_at": alert.acknowledged_at,
+        "dismissed_at": alert.dismissed_at,
+        "resolved_at": alert.resolved_at,
+        "created_at": alert.created_at,
+        "data": alert.data,
+    }
+
+
 @router.get("/alerts")
 def alert_list(active: bool | None = None, db: Session = Depends(get_db)) -> list[dict]:
     statement = (
         select(Alert)
         .where(Alert.dismissed_at.is_(None))
         .order_by(desc(Alert.created_at))
-        .limit(200)
+        .limit(ALERT_LIST_LIMIT)
     )
     if active is not None:
         statement = statement.where(Alert.active == active)
-    return [
-        {
-            "id": x.id,
-            "type": x.alert_type,
-            "severity": x.severity,
-            "title": x.title,
-            "message": x.message,
-            "active": x.active,
-            "acknowledged_at": x.acknowledged_at,
-            "dismissed_at": x.dismissed_at,
-            "created_at": x.created_at,
-            "data": x.data,
-        }
-        for x in db.scalars(statement)
-    ]
+    return [_alert_payload(x) for x in db.scalars(statement)]
+
+
+@router.post("/alerts/acknowledge-all")
+def acknowledge_all_alerts(
+    db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict[str, Any]:
+    result = db.execute(
+        update(Alert)
+        .where(
+            Alert.active.is_(True),
+            Alert.acknowledged_at.is_(None),
+            Alert.dismissed_at.is_(None),
+        )
+        .values(acknowledged_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    acknowledged = cast(CursorResult[Any], result).rowcount
+    db.commit()
+    return {"ok": True, "acknowledged": int(acknowledged or 0)}
 
 
 @router.post("/alerts/{alert_id}/acknowledge")
@@ -478,3 +504,15 @@ def dismiss_alert(
     alert.dismissed_at = datetime.now(UTC)
     db.commit()
     return {"ok": True}
+
+
+@router.post("/alerts/{alert_id}/restore")
+def restore_alert(
+    alert_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict[str, Any]:
+    alert = db.get(Alert, alert_id)
+    if not alert:
+        raise HTTPException(404, "Alert not found")
+    alert.dismissed_at = None
+    db.commit()
+    return _alert_payload(alert)

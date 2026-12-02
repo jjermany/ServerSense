@@ -1,7 +1,8 @@
 from collections.abc import Generator
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import DateTime, create_engine
+from sqlalchemy import DateTime, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from serversense.config import get_settings
@@ -30,6 +31,23 @@ engine = create_engine(
     pool_pre_ping=True,
     hide_parameters=True,
 )
+
+
+@event.listens_for(engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
+    # SQLite ignores declared ON DELETE CASCADE / SET NULL unless every
+    # connection opts in. Only the application engine enables enforcement;
+    # Alembic uses its own engine and keeps foreign keys off so batch table
+    # recreation can never cascade-delete or reject existing rows.
+    if engine.dialect.name != "sqlite":
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

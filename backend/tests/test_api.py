@@ -446,3 +446,91 @@ def test_dashboard_handles_disks_without_temperature(authenticated_client: TestC
             if disk:
                 disk.temperature_c = temperature
         db.commit()
+
+
+def _new_alert(label: str, **values: object) -> int:
+    with SessionLocal() as db:
+        alert = Alert(
+            alert_type=f"test_{label}",
+            severity="warning",
+            title=label,
+            message=f"This alert exercises {label}.",
+            fingerprint=f"test-{label}-{datetime.now(UTC).timestamp()}",
+            data={},
+            **values,
+        )
+        db.add(alert)
+        db.commit()
+        return alert.id
+
+
+def test_alert_mutations_require_authentication_and_request_header(client: TestClient) -> None:
+    alert_id = _new_alert("auth-check")
+    assert client.post("/api/alerts/acknowledge-all").status_code == 401
+    assert client.post(f"/api/alerts/{alert_id}/restore").status_code == 401
+
+
+def test_alert_list_includes_resolution_time(authenticated_client: TestClient) -> None:
+    resolved_at = datetime(2026, 11, 1, 12, 30, tzinfo=UTC)
+    alert_id = _new_alert("resolved", active=False, resolved_at=resolved_at)
+    rows = authenticated_client.get("/api/alerts?active=false").json()
+    row = next(item for item in rows if item["id"] == alert_id)
+    assert datetime.fromisoformat(row["resolved_at"]).replace(tzinfo=UTC) == resolved_at
+    active_id = _new_alert("unresolved")
+    active = next(
+        item for item in authenticated_client.get("/api/alerts").json() if item["id"] == active_id
+    )
+    assert active["resolved_at"] is None
+
+
+def test_acknowledge_all_only_touches_active_unacknowledged_visible_alerts(
+    authenticated_client: TestClient,
+) -> None:
+    earlier = datetime(2026, 1, 1, tzinfo=UTC)
+    pending = [_new_alert("ack-all-a"), _new_alert("ack-all-b")]
+    already = _new_alert("ack-all-already", acknowledged_at=earlier)
+    inactive = _new_alert("ack-all-inactive", active=False)
+    dismissed = _new_alert("ack-all-dismissed", dismissed_at=earlier)
+
+    response = authenticated_client.post(
+        "/api/alerts/acknowledge-all", headers={"X-ServerSense-Request": ""}
+    )
+    assert response.status_code == 403
+
+    response = authenticated_client.post("/api/alerts/acknowledge-all")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["acknowledged"] >= len(pending)
+
+    with SessionLocal() as db:
+        for alert_id in pending:
+            row = db.get(Alert, alert_id)
+            assert row is not None and row.acknowledged_at is not None
+        kept = db.get(Alert, already)
+        assert kept is not None and kept.acknowledged_at == earlier.replace(tzinfo=None)
+        for alert_id in (inactive, dismissed):
+            row = db.get(Alert, alert_id)
+            assert row is not None and row.acknowledged_at is None
+
+    assert authenticated_client.post("/api/alerts/acknowledge-all").json()["acknowledged"] == 0
+
+
+def test_dismissed_alert_can_be_restored(authenticated_client: TestClient) -> None:
+    alert_id = _new_alert("restore")
+    assert authenticated_client.post(f"/api/alerts/{alert_id}/dismiss").status_code == 200
+    assert all(row["id"] != alert_id for row in authenticated_client.get("/api/alerts").json())
+
+    response = authenticated_client.post(
+        f"/api/alerts/{alert_id}/restore", headers={"X-ServerSense-Request": ""}
+    )
+    assert response.status_code == 403
+
+    response = authenticated_client.post(f"/api/alerts/{alert_id}/restore")
+    assert response.status_code == 200
+    restored = response.json()
+    assert restored["id"] == alert_id
+    assert restored["dismissed_at"] is None
+    assert {"resolved_at", "acknowledged_at", "active", "created_at"} <= set(restored)
+    assert any(row["id"] == alert_id for row in authenticated_client.get("/api/alerts").json())
+    assert authenticated_client.post("/api/alerts/999999999/restore").status_code == 404

@@ -347,3 +347,65 @@ def test_docker_state_change_migration_seeds_only_the_current_snapshot(tmp_path:
         ).fetchall()
     assert "state_changed_at" in columns
     assert values == [(old_time, None), (current_time, started_at)]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_migrations_run_without_foreign_key_cascades_and_app_enforces_them(
+    tmp_path: Path, existing: bool
+) -> None:
+    backend = Path(__file__).resolve().parents[1]
+    database = tmp_path / "serversense.db"
+    if existing:
+        # This revision precedes batch migrations that recreate parent tables
+        # (ai_conversations/ai_messages). With enforcement on, recreating a
+        # referenced table would fail or cascade-delete its children.
+        _alembic(backend, tmp_path, "3d4e5f607182")
+        with sqlite3.connect(database) as connection:
+            connection.executescript(
+                """
+                INSERT INTO ai_conversations (id, title, created_at, updated_at)
+                VALUES (1, 'Kept', '2026-10-01', '2026-10-01');
+                INSERT INTO ai_messages (id, conversation_id, timestamp, role, content)
+                VALUES (1, 1, '2026-10-01', 'user', 'question'),
+                       (2, 1, '2026-10-01', 'assistant', 'answer');
+                INSERT INTO ai_tool_calls (id, message_id, timestamp, tool_name, arguments, result)
+                VALUES (1, 2, '2026-10-01', 'get_server_overview', '{}', '{}');
+                INSERT INTO integrations (id, provider, name, enabled, config, created_at,
+                    updated_at)
+                VALUES (1, 'radarr', 'Movies', 1, '{}', '2026-10-01', '2026-10-01');
+                INSERT INTO media_activities (integration_id, external_id, occurred_at, provider,
+                    instance_name, event_type, media_type, title, is_upgrade)
+                VALUES (1, 'a', '2026-10-01', 'radarr', 'Movies', 'imported', 'movie', 'A', 0),
+                       (999, 'orphan', '2026-10-01', 'radarr', 'Gone', 'imported', 'movie',
+                        'Orphan', 0);
+                """
+            )
+    _alembic(backend, tmp_path, "head")
+    with sqlite3.connect(database) as connection:
+        counts = {
+            table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("ai_conversations", "ai_messages", "ai_tool_calls", "media_activities")
+        }
+        assert counts == (
+            {"ai_conversations": 1, "ai_messages": 2, "ai_tool_calls": 1, "media_activities": 2}
+            if existing
+            else {
+                "ai_conversations": 0,
+                "ai_messages": 0,
+                "ai_tool_calls": 0,
+                "media_activities": 0,
+            }
+        )
+        if not existing:
+            return
+        connection.execute("PRAGMA foreign_keys=ON")
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        # Pre-existing orphans are not rejected retroactively; unrelated updates still succeed.
+        connection.execute(
+            "UPDATE media_activities SET title = 'Orphan renamed' WHERE external_id = 'orphan'"
+        )
+        connection.execute("DELETE FROM integrations WHERE id = 1")
+        remaining = [
+            row[0] for row in connection.execute("SELECT external_id FROM media_activities")
+        ]
+        assert remaining == ["orphan"]

@@ -1,4 +1,7 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { RefreshCw } from "lucide-react";
+import { formatChartTime, formatDate, formatDateTime } from "../timeFormat";
+import { useTimeZone } from "../timeZoneContext";
 
 export function PageHeader({
   eyebrow,
@@ -66,4 +69,47 @@ export function Status({ value }: { value: string }) {
 }
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>;
+}
+
+/** Format a fetch time: clock time for today, full date and time otherwise. */
+function formatLastUpdated(
+  updatedAt: number,
+  timeZone: string,
+  now: number = Date.now(),
+) {
+  const when = new Date(updatedAt);
+  return formatDate(when, timeZone) === formatDate(new Date(now), timeZone)
+    ? formatChartTime(when, timeZone)
+    : formatDateTime(when, timeZone);
+}
+
+/**
+ * Shown when the latest background refresh failed but older data is still on
+ * screen. This reports fetch failure only; source sample times stay with the
+ * telemetry they describe.
+ */
+export function StaleNotice({
+  stale,
+  lastUpdatedAt,
+  onRetry,
+}: {
+  stale: boolean;
+  lastUpdatedAt?: number;
+  onRetry: () => void;
+}) {
+  const { timeZone } = useTimeZone();
+  if (!stale) return null;
+  return (
+    <div className="stale-notice" role="status">
+      <span>
+        {lastUpdatedAt === undefined
+          ? "Updating failed — showing previously loaded data"
+          : `Updating failed — showing data from ${formatLastUpdated(lastUpdatedAt, timeZone)}`}
+      </span>
+      <button type="button" className="secondary" onClick={onRetry}>
+        <RefreshCw size={14} aria-hidden="true" />
+        Retry
+      </button>
+    </div>
+  );
 }

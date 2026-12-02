@@ -714,7 +714,7 @@ export default function SensePage() {
           {messages.length === 0 && conversationJobs.length === 0 ? (
             <div className="chat-welcome"><span><Sparkles /></span><h2>What would you like to understand?</h2><p>ServerSense answers current factual telemetry directly. SENSE AI handles explanations and deeper analysis using bounded, read-only context.</p><div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => void ask(prompt)}>{prompt}<Send size={14} /></button>)}</div></div>
           ) : (
-            <div className="messages">
+            <div className="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="SENSE conversation">
               {messages.map((message, index) => (
                 <article key={message.id ?? index} className={message.role}>
                   <span>{message.role === "assistant" ? message.source === "serversense" ? <Server /> : <Bot /> : <User />}</span>
@@ -722,7 +722,8 @@ export default function SensePage() {
                 </article>
               ))}
               {busy && (
-                <article className="assistant">
+                // Streaming tokens are not announced one by one; the finished answer is.
+                <article className="assistant" aria-live="off" aria-busy="true">
                   <span><Bot /></span>
                   {draft ? (
                     <div>

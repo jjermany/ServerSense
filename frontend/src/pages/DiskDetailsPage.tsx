@@ -11,7 +11,7 @@ import {
 } from "recharts";
 import { formatBytes } from "../api";
 import type { Disk } from "../types";
-import { Card, Metric, PageHeader, Status } from "../components/UI";
+import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
 import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
 import { formatDate, formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
@@ -23,14 +23,19 @@ type DiskDetails = Disk & {
 export default function DiskDetailsPage() {
   const { timeZone } = useTimeZone();
   const { diskId } = useParams();
-  const { data: disk, error } = useLiveQuery<DiskDetails>(
+  const { data: disk, error, stale, lastUpdatedAt, refresh } = useLiveQuery<DiskDetails>(
     `/api/disks/${encodeURIComponent(diskId ?? "")}`,
     SLOW_REFRESH_INTERVAL_MS,
   );
   if (error)
     return (
       <div className="page">
-        <div className="form-error">{error}</div>
+        <div className="form-error" role="alert">
+          {error}{" "}
+          <button type="button" className="secondary" onClick={refresh}>
+            Retry
+          </button>
+        </div>
       </div>
     );
   if (!disk) return <div className="page" />;
@@ -49,6 +54,7 @@ export default function DiskDetailsPage() {
         </span>
         <Status value={disk.smart_status} />
       </PageHeader>
+      <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
       <div className="metrics-grid three">
         <Metric
           label="Capacity"

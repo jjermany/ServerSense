@@ -40,6 +40,7 @@ Last updated: 2026-10-21
 - [x] combined array capacity from assigned data disks only, with explicit SENSE scope and incompatible legacy-source isolation
 - [x] persisted per-container CPU, memory, health, restarts, and uptime
 - [x] configurable alert thresholds, persistent acknowledgement/dismissal, and per-category encrypted generic webhook, Discord, Pushover, and SMTP email delivery
+- [x] alert API exposes `resolved_at`, bulk acknowledge-all for active unacknowledged visible alerts, and restore (undo dismiss), with a bounded newest-200 list
 - [x] daily retention cleanup and old storage sample downsampling
 - [x] normalized Unraid pool detail and reset-safe calculated network transfer rates
 - [x] authenticated visible-viewer lease with 5-second CPU/network sampling, visibility-aware refresh across monitoring pages, source sample timestamps, and independent Docker, SMART, and storage cadences
@@ -113,6 +114,9 @@ Last updated: 2026-10-21
 - [x] explicit installation secret, validated HTTP endpoint syntax, suppressed secret-bearing HTTP client logs, and idempotent log handlers
 - [x] bounded model stream/event/tool payloads and prompt-budget enforcement after tool results
 - [x] bounded cached forecast estimation, relevant-window queries, current disk-history selection, and normalized media gathering before database writes
+- [x] storage chart history capped at 1,000 bucketed measured points per range, SQL-limited latest-500 SENSE storage history with full counts, identity-keyed dashboard forecast cache, and bounded media evidence with exact SQL totals and labeled truncation
+- [x] chronological one-to-one upgrade pairing so plain re-imports cannot displace the actual replacement
+- [x] SQLite foreign-key enforcement on application connections with migrations running enforcement-off
 - [x] production image audit with zero known OS/Python findings on updated Alpine 3.24; native modules, migrations and packaged browser flow verified; historical Debian findings retained without ignore rules
 - [x] decompression-time response limits for HTTP and model streams, with compressed-bomb allocation and chunk-boundary regression coverage
 
@@ -143,3 +147,5 @@ Interactive Codex reasoning is configurable as low, medium (default), or high fo
 - [x] Docker SDK transport timeouts/connection errors degrade one container's stats or the inventory instead of aborting collection.
 - [x] session-expiry return to sign-in, resilient sign-out, longer bounded timeouts for slow admin actions, path-scoped live queries, retrying timezone load, and loading/empty/retry states on Alerts, Docker and Dashboard
 - [x] global visible focus, accessible mobile drawer (hidden from tab order, Escape/backdrop close), reduced-motion support, larger touch targets, neutral status tone for transitional container states
+- [x] stale-fetch notice with last successful update time and Retry on live pages; stacked mobile Docker cards; shared type scale and accessible colour tokens
+- [x] Alerts page status/severity filters, Acknowledge all, Undo dismiss, resolved timestamps; SENSE conversation announced as a polite log without per-token announcements

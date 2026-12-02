@@ -1,7 +1,7 @@
 import { Box } from "lucide-react";
 import { formatBytes } from "../api";
 import type { Container } from "../types";
-import { Card, Empty, PageHeader, Status } from "../components/UI";
+import { Card, Empty, PageHeader, StaleNotice, Status } from "../components/UI";
 import {
   DOCKER_REFRESH_INTERVAL_MS,
   useLiveQuery,
@@ -16,7 +16,7 @@ const formatUptime = (seconds: number | null) => {
 };
 export default function DockerPage() {
   const { timeZone } = useTimeZone();
-  const { data, error, refresh } = useLiveQuery<Container[]>(
+  const { data, error, stale, lastUpdatedAt, refresh } = useLiveQuery<Container[]>(
     "/api/docker",
     DOCKER_REFRESH_INTERVAL_MS,
   );
@@ -33,20 +33,21 @@ export default function DockerPage() {
         </span>
       </PageHeader>
       {error && <div className="form-error" role="alert">{error} <button type="button" className="secondary" onClick={refresh}>Retry</button></div>}
+      <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
       <Card className="table-card">
-        <div className="data-table">
-          <div className="table-head">
-            <span>Container</span>
-            <span>Status</span>
-            <span>Uptime</span>
-            <span>CPU</span>
-            <span>Memory</span>
-            <span>Restarts</span>
+        <div className="data-table" role="table" aria-label="Containers">
+          <div className="table-head" role="row">
+            <span role="columnheader">Container</span>
+            <span role="columnheader">Status</span>
+            <span role="columnheader">Uptime</span>
+            <span role="columnheader">CPU</span>
+            <span role="columnheader">Memory</span>
+            <span role="columnheader">Restarts</span>
           </div>
           {rows.map((row) => (
-            <div className="table-row" key={row.id}>
-              <span className="container-name">
-                <i>
+            <div className="table-row" role="row" key={row.id}>
+              <span className="container-name" role="cell">
+                <i aria-hidden="true">
                   <Box size={18} />
                 </i>
                 <span>
@@ -60,19 +61,27 @@ export default function DockerPage() {
                   )}
                 </span>
               </span>
-              <Status value={row.health ?? row.status} />
-              <span>{formatUptime(row.uptime_seconds)}</span>
-              <span>{row.cpu_percent != null ? `${row.cpu_percent.toFixed(1)}%` : "—"}</span>
-              <span>
+              <span className="table-status" role="cell" data-label="Status">
+                <Status value={row.health ?? row.status} />
+              </span>
+              <span role="cell" data-label="Uptime">
+                {formatUptime(row.uptime_seconds)}
+              </span>
+              <span role="cell" data-label="CPU">
+                {row.cpu_percent != null ? `${row.cpu_percent.toFixed(1)}%` : "—"}
+              </span>
+              <span role="cell" data-label="Memory">
                 {row.memory_bytes ? formatBytes(row.memory_bytes) : "—"}
               </span>
-              <span>{row.restart_count}</span>
+              <span role="cell" data-label="Restarts">
+                {row.restart_count}
+              </span>
             </div>
           ))}
-          {rows.length === 0 && (
-            <Empty>{data === undefined ? (error ? "Container telemetry could not be loaded." : "Loading container telemetry…") : "No containers were reported in the latest Docker sample."}</Empty>
-          )}
         </div>
+        {rows.length === 0 && (
+          <Empty>{data === undefined ? (error ? "Container telemetry could not be loaded." : "Loading container telemetry…") : "No containers were reported in the latest Docker sample."}</Empty>
+        )}
       </Card>
       <p className="security-note">
         ServerSense exposes only normalized, read-only container telemetry to

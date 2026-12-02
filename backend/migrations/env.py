@@ -33,6 +33,12 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
+        if connection.dialect.name == "sqlite":
+            # Batch migrations recreate SQLite tables. Foreign-key enforcement
+            # would make DROP TABLE cascade-delete or reject existing child rows,
+            # so migrations always run with enforcement explicitly disabled.
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            connection.commit()
         context.configure(
             connection=connection, target_metadata=target_metadata, render_as_batch=True
         )

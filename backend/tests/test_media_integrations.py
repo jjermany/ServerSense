@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
@@ -660,3 +661,198 @@ def test_integration_url_change_discards_history_from_the_previous_server(
             is None
         )
     authenticated_client.delete(f"/api/integrations/{integration_id}")
+
+
+def _transient_activity(
+    activity_id: int,
+    occurred_at: datetime,
+    event_type: str,
+    *,
+    is_upgrade: bool = False,
+    download_id_hash: str | None = None,
+    quality: str | None = None,
+    size: int | None = None,
+) -> MediaActivity:
+    return MediaActivity(
+        id=activity_id,
+        integration_id=1,
+        external_id=f"transient-{activity_id}",
+        occurred_at=occurred_at,
+        provider="radarr",
+        instance_name="Transient",
+        event_type=event_type,
+        media_type="movie",
+        title="Ordered Movie",
+        provider_media_id=77,
+        download_id_hash=download_id_hash,
+        quality=quality,
+        bytes=size,
+        is_upgrade=is_upgrade,
+    )
+
+
+def test_upgrade_pairing_is_chronological_and_one_to_one() -> None:
+    from serversense.services.tools import _upgrade_pairs
+
+    now = datetime(2026, 11, 1, 12, tzinfo=UTC)
+    deleted = _transient_activity(1, now, "file_deleted", is_upgrade=True)
+    replacement = _transient_activity(2, now + timedelta(minutes=1), "imported")
+    reimport = _transient_activity(3, now + timedelta(minutes=4), "imported")
+    # Rows arrive newest-first from the database.
+    pairs = _upgrade_pairs([reimport, replacement, deleted])
+    assert set(pairs) == {2}
+    assert pairs[2].deleted.id == 1
+
+    # A deletion cannot pair past the next Upgrade deletion of the same item.
+    first = _transient_activity(10, now, "file_deleted", is_upgrade=True)
+    second = _transient_activity(11, now + timedelta(minutes=2), "file_deleted", is_upgrade=True)
+    imported = _transient_activity(12, now + timedelta(minutes=3), "imported")
+    pairs = _upgrade_pairs([imported, second, first])
+    assert {key: chain.deleted.id for key, chain in pairs.items()} == {12: 11}
+
+    # An import corroborated by the grab chain is preferred over an earlier plain import.
+    grab = _transient_activity(
+        20, now - timedelta(minutes=5), "grabbed", download_id_hash="hash", quality="2160p"
+    )
+    delete_row = _transient_activity(21, now, "file_deleted", is_upgrade=True)
+    plain = _transient_activity(22, now + timedelta(seconds=30), "imported")
+    chained = _transient_activity(
+        23, now + timedelta(minutes=1), "imported", download_id_hash="hash", quality="2160p"
+    )
+    pairs = _upgrade_pairs([chained, plain, delete_row, grab])
+    assert set(pairs) == {23}
+    assert pairs[23].grabbed is not None and pairs[23].grabbed.id == 20
+
+    # Same-instant evidence follows the causal deletion -> import order.
+    tied_import = _transient_activity(30, now, "imported")
+    tied_delete = _transient_activity(31, now, "file_deleted", is_upgrade=True)
+    assert set(_upgrade_pairs([tied_delete, tied_import])) == {30}
+
+
+def test_plain_reimport_after_replacement_does_not_take_the_upgrade_pair() -> None:
+    now = datetime.now(UTC) - timedelta(minutes=30)
+    with SessionLocal() as db:
+        integration = Integration(provider="radarr", name="Reimports", enabled=True, config={})
+        db.add(integration)
+        db.flush()
+        common = {
+            "integration_id": integration.id,
+            "provider": "radarr",
+            "instance_name": "Reimports",
+            "media_type": "movie",
+            "title": "Reimported Movie",
+            "provider_media_id": 4242,
+        }
+        db.add_all(
+            [
+                MediaActivity(
+                    **common,
+                    external_id="reimport-delete",
+                    occurred_at=now,
+                    event_type="file_deleted",
+                    quality="WEBDL-1080p",
+                    bytes=1_000,
+                    is_upgrade=True,
+                ),
+                MediaActivity(
+                    **common,
+                    external_id="reimport-true-import",
+                    occurred_at=now + timedelta(minutes=1),
+                    event_type="imported",
+                    quality="Bluray-2160p",
+                    bytes=2_000,
+                    is_upgrade=False,
+                ),
+                MediaActivity(
+                    **common,
+                    external_id="reimport-plain",
+                    occurred_at=now + timedelta(minutes=4),
+                    event_type="imported",
+                    quality="Bluray-2160p",
+                    bytes=2_500,
+                    is_upgrade=False,
+                ),
+            ]
+        )
+        db.commit()
+
+        upgrades = execute_tool(db, "get_quality_upgrades", {"days": 1, "instance": "Reimports"})
+        assert len(upgrades["activities"]) == 1
+        assert upgrades["activities"][0]["replacement_bytes"] == 2_000
+        assert upgrades["activities"][0]["net_bytes_change"] == 1_000
+        imports = execute_tool(
+            db,
+            "get_media_activity_items",
+            {"days": 1, "instance": "Reimports", "event_type": "imported"},
+        )
+        classifications = {item["bytes"]: item["classification"] for item in imports["activities"]}
+        assert classifications == {
+            2_000: "confirmed_quality_upgrade",
+            2_500: "unclassified_import",
+        }
+
+
+def test_media_evidence_is_bounded_with_exact_totals_and_labeled_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from serversense.services import tools
+
+    now = datetime.now(UTC) - timedelta(hours=1)
+    with SessionLocal() as db:
+        integration = Integration(provider="radarr", name="Bounded", enabled=True, config={})
+        db.add(integration)
+        db.flush()
+        db.add_all(
+            [
+                MediaActivity(
+                    integration_id=integration.id,
+                    external_id=f"bounded-{index}",
+                    occurred_at=now - timedelta(minutes=index * 20),
+                    provider="radarr",
+                    instance_name="Bounded",
+                    event_type="imported",
+                    media_type="movie",
+                    title=f"Bounded {index}",
+                    bytes=100,
+                    is_upgrade=False,
+                )
+                for index in range(6)
+            ]
+            + [
+                MediaActivity(
+                    integration_id=integration.id,
+                    external_id="bounded-old-deletion",
+                    occurred_at=now - timedelta(hours=5),
+                    provider="radarr",
+                    instance_name="Bounded",
+                    event_type="file_deleted",
+                    media_type="movie",
+                    title="Old deletion",
+                    bytes=50,
+                    is_upgrade=True,
+                )
+            ]
+        )
+        db.commit()
+
+        complete = execute_tool(
+            db, "get_media_activity_summary", {"days": 1, "instance": "Bounded"}
+        )
+        assert complete["upgrade_evidence_truncated"] is False
+        assert complete["upgrade_evidence_truncation_note"] is None
+
+        monkeypatch.setattr(tools, "MEDIA_EVIDENCE_LIMIT", 3)
+        summary = execute_tool(db, "get_media_activity_summary", {"days": 1, "instance": "Bounded"})
+        group = summary["instances"]["Bounded"]
+        assert summary["upgrade_evidence_truncated"] is True
+        assert "lower bounds" in summary["upgrade_evidence_truncation_note"]
+        assert group["events"] == complete["instances"]["Bounded"]["events"]
+        assert group["events"] == {"imported": 6, "file_deleted": 1}
+        assert group["known_import_bytes"] == 600
+        assert group["explicit_upgrade_deletions"] == 1
+        assert group["upgrade_deletions_without_matching_import"] == 1
+
+        items = execute_tool(db, "get_media_activity_items", {"days": 1, "instance": "Bounded"})
+        assert items["evidence_truncated"] is True
+        assert items["matched_count"] == 3
+        assert "lower bound" in items["evidence_truncation_note"]

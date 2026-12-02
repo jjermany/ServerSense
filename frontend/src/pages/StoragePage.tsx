@@ -11,8 +11,12 @@ import {
 } from "recharts";
 import { formatBytes } from "../api";
 import type { Pool, StoragePoint } from "../types";
-import { Card, Metric, PageHeader, Status } from "../components/UI";
-import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
+import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
+import {
+  SLOW_REFRESH_INTERVAL_MS,
+  combineStaleness,
+  useLiveQuery,
+} from "../hooks/useLiveQuery";
 import {
   formatDate,
   formatDateTime,
@@ -49,18 +53,22 @@ const ranges = ["24h", "7d", "30d", "90d", "1y", "all"];
 export default function StoragePage() {
   const { timeZone } = useTimeZone();
   const [range, setRange] = useState("90d");
-  const { data: history = [], error: historyError } = useLiveQuery<StoragePoint[]>(
+  const historyQuery = useLiveQuery<StoragePoint[]>(
     `/api/storage/history?range=${range}`,
     SLOW_REFRESH_INTERVAL_MS,
   );
-  const { data: forecast, error: forecastError } = useLiveQuery<Forecast>(
+  const forecastQuery = useLiveQuery<Forecast>(
     "/api/storage/forecast",
     SLOW_REFRESH_INTERVAL_MS,
   );
-  const { data: pools = [], error: poolsError } = useLiveQuery<Pool[]>(
+  const poolsQuery = useLiveQuery<Pool[]>(
     "/api/storage/pools",
     SLOW_REFRESH_INTERVAL_MS,
   );
+  const { data: history = [], error: historyError } = historyQuery;
+  const { data: forecast, error: forecastError } = forecastQuery;
+  const { data: pools = [], error: poolsError } = poolsQuery;
+  const staleness = combineStaleness([historyQuery, forecastQuery, poolsQuery]);
   const error = historyError || forecastError || poolsError;
   const preferred = forecast?.forecasts.find((x) => x.window_days === 30);
   const showProjection = range !== "24h";
@@ -105,6 +113,7 @@ export default function StoragePage() {
         )}
       </PageHeader>
       {error && <div className="form-error">{error}</div>}
+      <StaleNotice {...staleness} />
       <div className="metrics-grid three">
         <Metric
           label="Available"
