@@ -5,9 +5,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from serversense.models import Alert, DiskSample, DockerSample
-from serversense.services.forecasting import calculate_forecast
 from serversense.services.snapshots import latest_inventory
-from serversense.services.storage import current_storage_samples
+from serversense.services.storage import current_storage_forecasts
 
 CONTAINER_STOPPED_GRACE_PERIOD = timedelta(minutes=10)
 RUNNING_CONTAINER_STATES = {"running", "created"}
@@ -119,9 +118,11 @@ def evaluate_alerts(
     """
     created: list[Alert] = []
     now = datetime.now(UTC)
-    storage = current_storage_samples(db, window_days=30)
-    if storage:
-        latest = storage[-1]
+    # Reuse the shared forecast cache: the 30-day forecast trims its input to its
+    # own window, so it is identical to one computed from 30 days of samples, and
+    # an unchanged newest sample needs no sample reload at all.
+    latest, forecasts = current_storage_forecasts(db)
+    if latest is not None:
         # A sample without positive capacity is not a usable free-space measurement.
         if latest.total_bytes > 0:
             free_percent = latest.free_bytes / latest.total_bytes * 100
@@ -139,7 +140,7 @@ def evaluate_alerts(
                     created.append(alert)
             else:
                 _resolve(db, "storage-low", now)
-        forecast = calculate_forecast(storage, 30)
+        forecast = next(item for item in forecasts if item.window_days == 30)
         if (
             forecast.days_remaining is not None
             and forecast.days_remaining < forecast_days_threshold

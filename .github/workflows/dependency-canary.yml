@@ -1,0 +1,36 @@
+name: Dependency canary
+
+# Checks the newest dependency versions the project allows, without
+# publishing anything, so upstream releases that break the build are found
+# before the locked versions are refreshed.
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest-backend:
+    name: Backend with latest allowed dependencies
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install newest allowed dependencies
+        run: python -m pip install --upgrade --upgrade-strategy eager -e './backend[dev]'
+
+      - name: Verify backend
+        run: |
+          python -m pytest backend/tests -q
+          python -m ruff check backend
+          python -m ruff format --check backend
+          python -m mypy backend/src

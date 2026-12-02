@@ -166,3 +166,46 @@ def test_forecasts_are_cached_by_cheap_identity_and_match_fresh_results(
     db.commit()
     current_storage_forecasts(db)
     assert calls == 2
+
+
+def test_alert_evaluation_reuses_the_cached_forecast_and_matches_a_30_day_window(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from serversense.services import alerting
+    from serversense.services.forecasting import calculate_forecast
+
+    _add_samples(db, 60, step=timedelta(days=2))
+    calls = 0
+    original = storage.calculate_all
+
+    def counting(samples: list[StorageSample]) -> list:
+        nonlocal calls
+        calls += 1
+        return original(samples)
+
+    monkeypatch.setattr(storage, "calculate_all", counting)
+    _, forecasts = current_storage_forecasts(db)
+    cached_30_day = next(item for item in forecasts if item.window_days == 30)
+    fresh_30_day = calculate_forecast(current_storage_samples(db, window_days=30), 30)
+    assert cached_30_day.days_remaining == fresh_30_day.days_remaining
+    assert cached_30_day.sample_count == fresh_30_day.sample_count
+
+    assert calls == 1
+
+    loads = 0
+    original_samples = storage.current_storage_samples
+
+    def counting_samples(*args: object, **kwargs: object) -> list[StorageSample]:
+        nonlocal loads
+        loads += 1
+        return original_samples(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(storage, "current_storage_samples", counting_samples)
+    if hasattr(alerting, "current_storage_samples"):
+        monkeypatch.setattr(alerting, "current_storage_samples", counting_samples)
+    alerting.evaluate_alerts(db, forecast_days_threshold=1)
+    alerting.evaluate_alerts(db, forecast_days_threshold=1)
+    db.rollback()
+    # With an unchanged newest sample, alert checks never reload the sample window.
+    assert loads == 0
+    assert calls == 1

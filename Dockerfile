@@ -25,7 +25,8 @@ WORKDIR /app
 COPY backend/ /app/backend/
 RUN apk add --no-cache --virtual .build-deps build-base linux-headers libffi-dev \
     && python -m pip install --no-cache-dir --upgrade "pip>=26.2,<27" \
-    && python -m pip install --no-cache-dir /app/backend \
+    && python -m pip install --no-cache-dir --require-hashes -r /app/backend/requirements.lock \
+    && python -m pip install --no-cache-dir --no-deps /app/backend \
     && python -m pip uninstall -y pip \
     && apk del .build-deps
 COPY --from=frontend-build /build/frontend/dist /app/static

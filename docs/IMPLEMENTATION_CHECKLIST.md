@@ -149,3 +149,5 @@ Interactive Codex reasoning is configurable as low, medium (default), or high fo
 - [x] global visible focus, accessible mobile drawer (hidden from tab order, Escape/backdrop close), reduced-motion support, larger touch targets, neutral status tone for transitional container states
 - [x] stale-fetch notice with last successful update time and Retry on live pages; stacked mobile Docker cards; shared type scale and accessible colour tokens
 - [x] Alerts page status/severity filters, Acknowledge all, Undo dismiss, resolved timestamps; SENSE conversation announced as a polite log without per-token announcements
+- [x] hash-checked universal backend dependency locks for the image and CI, plus a weekly non-publishing canary against newest allowed versions
+- [x] alert evaluation reuses the cached storage forecast instead of reloading the 30-day sample window

@@ -119,11 +119,24 @@ Backend (PowerShell):
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e "backend[dev]"
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r backend/requirements-dev.lock
+.\.venv\Scripts\python.exe -m pip install --no-deps -e backend
 $env:SERVERSENSE_CONFIG_DIR="./config"
 $env:SERVERSENSE_SECRET_KEY="development-secret-change-this"
 .\.venv\Scripts\python.exe -m uvicorn serversense.main:app --reload
 ```
+
+Backend dependencies are locked with hashes: `backend/requirements.lock` (runtime, used by the Docker image) and `backend/requirements-dev.lock` (runtime plus test and lint tools, used by CI and local development). Both are universal locks for Python 3.12 generated from `backend/pyproject.toml`. After changing dependencies in `pyproject.toml`, or to take newer releases, regenerate both and run the full verification:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install uv
+cd backend
+..\.venv\Scripts\python.exe -m uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes --no-header -o requirements.lock --upgrade
+..\.venv\Scripts\python.exe -m uv pip compile pyproject.toml --extra dev --universal --python-version 3.12 --generate-hashes --no-header -o requirements-dev.lock --upgrade
+cd ..
+```
+
+The weekly **Dependency canary** workflow tests the newest versions `pyproject.toml` allows without publishing anything, so an upstream release that breaks the build shows up there before the locks are refreshed.
 
 Frontend:
 
