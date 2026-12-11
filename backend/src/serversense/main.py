@@ -76,16 +76,24 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "ServerSense"}
 
 
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or "." in Path(path).name:
+                raise
+            response = await super().get_response("index.html", scope)
+        # Asset names change with every build and the old files disappear. Without this,
+        # browsers may reuse an old index.html after an update and load nothing but a
+        # blank page, so always revalidate everything except content-hashed assets.
+        hashed_asset = Path(path).parts[:1] == ("assets",) and "." in Path(path).name
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if hashed_asset else "no-cache"
+        )
+        return response
+
+
 static_dir = Path("/app/static")
 if static_dir.exists():
-
-    class SPAStaticFiles(StaticFiles):
-        async def get_response(self, path: str, scope: Scope) -> Response:
-            try:
-                return await super().get_response(path, scope)
-            except StarletteHTTPException as exc:
-                if exc.status_code == 404 and "." not in Path(path).name:
-                    return await super().get_response("index.html", scope)
-                raise
-
     app.mount("/", SPAStaticFiles(directory=static_dir, html=True), name="web")
