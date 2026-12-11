@@ -102,6 +102,15 @@ def test_upgrade_totals_cover_every_match_and_never_need_adding() -> None:
     assert result["returned_count"] == 1
     assert model_view(totals)["Totals radarr"]["known_net_bytes_change"] == "+6.0 GB"
     assert list(result)[0] == "totals_by_instance"
+    assert "not storage or array usage changes" in result["totals_note"]
+
+
+def test_upgrade_size_wording_is_file_size_not_storage() -> None:
+    from serversense.services.ai import GROUNDED_ANSWER_PROMPT, SYSTEM_PROMPT
+
+    assert "net file-size change from replacements" in SYSTEM_PROMPT
+    assert "never a storage, disk or array change" in SYSTEM_PROMPT
+    assert "net file-size change from replacements" in GROUNDED_ANSWER_PROMPT
 
 
 def test_configured_ai_answers_telemetry_questions(

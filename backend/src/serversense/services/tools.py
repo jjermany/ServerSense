@@ -837,6 +837,8 @@ def media_activity_items(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "totals_note": (
                 "Totals cover every matched upgrade in the period, including any not listed "
                 "in activities. Use them for counts and total size; never add activities. "
+                "Sizes are net file-size changes from replacements, not storage or array "
+                "usage changes. "
                 + (
                     "Instances of the same provider may overlap, so never combine them."
                     if len(set(providers)) != len(providers)
