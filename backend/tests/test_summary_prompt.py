@@ -212,8 +212,8 @@ def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
     ("text", "expected"),
     [
         ("+231.0 GB", "+231 GB"),
-        ("-1.3 TB", "-1,300 GB"),
-        ("13.6 TB", "14 TB"),
+        ("-1.30 TB", "-1.3 TB"),
+        ("13.0 TB", "13 TB"),
         ("grew 271.9 gigabytes", "grew 272 gigabytes"),
         ("99.7% used", "99% used"),
         ("v1.2.3 at 10:00 AM", "v1.2.3 at 10:00 AM"),
@@ -244,8 +244,12 @@ def test_cleanup_is_explained_without_changing_the_forecast(db: Session) -> None
     assert facts is not None
     array = json.loads(insights._model_facts(facts))["array"]
     assert array["measured_change_7_days"] == "+240 GB"
-    assert array["cleanup"].startswith("1 cleanup freed about 1,200 GB in the past 7 days")
-    assert array["cleanup"].endswith("change without cleanups: +1,400 GB")
+    assert array["cleanup"].startswith("1 cleanup freed about 1.2 TB in the past 7 days")
+    assert array["cleanup"].endswith("change without cleanups: +1.4 TB")
+    assert array["projection"].startswith("Without more cleanups, the array fills in about ")
+    assert "C" not in "".join(
+        json.loads(insights._model_facts(facts)).get("disks", {}).get("readings", [])
+    )
     assert array["forecasts"][0]["change_per_day_excluding_cleanups"] == "+240 GB"
 
 
