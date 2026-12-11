@@ -646,6 +646,25 @@ async def test_native_context_overflow_retries_once_at_a_larger_step(
     assert [payload["options"]["num_ctx"] for _, payload in chats] == [8192, 16384]
 
 
+async def test_context_overflow_after_a_blank_thinking_answer_still_resizes(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    overflow = {"error": "the prompt is longer than the context length currently available"}
+
+    def handler(payload: dict[str, Any]) -> httpx.Response:
+        if payload["options"]["num_ctx"] > 8192:
+            return _answer("Fits now.")
+        if payload.get("think") is True:
+            return _answer("\n\n", done_reason="length")
+        return httpx.Response(400, json=overflow)
+
+    chats = _install(monkeypatch, handler, show=THINKING_SHOW)
+    with SessionLocal() as db:
+        answer, _, _ = await chat(db, "Why is my server slow?", _ollama_config())
+    assert answer == "Fits now."
+    assert [payload["options"]["num_ctx"] for _, payload in chats] == [8192, 8192, 16384]
+
+
 async def test_openai_compatible_context_rejection_retries_once_at_half_budget(
     monkeypatch: MonkeyPatch,
 ) -> None:

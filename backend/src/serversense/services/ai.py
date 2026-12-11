@@ -900,8 +900,10 @@ async def chat_stream(
                         else:
                             turn = item
                 except httpx.HTTPStatusError as exc:
-                    if turn_parts:
+                    # Blank output before an empty-answer retry is not a partial answer.
+                    if "".join(turn_parts).strip():
                         raise
+                    turn_parts.clear()
                     if mode == "ollama_native" and _is_v1_only_response(exc):
                         # An "Ollama-compatible" server without native routes.
                         model_context.mark_v1_only(endpoint)
