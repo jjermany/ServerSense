@@ -798,7 +798,7 @@ export default function SensePage() {
         </aside>
         <div className="chat-panel">
           {messages.length === 0 && conversationJobs.length === 0 ? (
-            <div className="chat-welcome"><span><Sparkles /></span><h2>What would you like to understand?</h2><p>ServerSense answers current factual telemetry directly. SENSE AI handles explanations and deeper analysis using bounded, read-only context.</p><div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => void ask(prompt)}>{prompt}<Send size={14} /></button>)}</div></div>
+            <div className="chat-welcome"><span><Sparkles /></span><h2>What would you like to understand?</h2><p>SENSE AI answers using bounded, read-only server data. Without an AI model, ServerSense answers current factual telemetry directly.</p><div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => void ask(prompt)}>{prompt}<Send size={14} /></button>)}</div></div>
           ) : (
             <div className="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="SENSE conversation">
               {messages.map((message, index) => {

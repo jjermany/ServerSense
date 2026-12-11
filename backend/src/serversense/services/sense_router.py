@@ -1,10 +1,9 @@
-import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
-from serversense.services.tools import _signed_bytes_display, execute_tool
+from serversense.services.tools import execute_tool
 
 Intent = Literal[
     "telemetry",
@@ -324,123 +323,6 @@ def _alerts(db: Session) -> RoutedRequest:
     return RoutedRequest("status", True, answer, (name,), {"scope": "active_alerts"})
 
 
-_UPGRADE_TOTAL = re.compile(r"\b(?:how many|how much|number of|count of|total|net)\b")
-# Anything beyond a plain total (reasons, titles, filters, software updates) needs SENSE AI.
-_UPGRADE_NOT_TOTAL = re.compile(
-    r"\b(?:why|explain|which|what|list|titles?|names?|compare|versus|vs|than|each day|per day|"
-    r"daily|failed|pending|available|should|would|could|can|will|if|except|without|only|"
-    r"sonarr|radarr|movies?|films?|shows?|tv|series|episodes?|anime|4k|2160p?|1080p?|720p?|"
-    r"docker|containers?|plugins?|apps?|unraid|firmware|software|hardware|disks?|drives?|"
-    r"yesterday|tomorrow|before|ago|since|between|next|upcoming)\b"
-)
-_UPGRADE_PERIOD = re.compile(
-    r"\b(?:past|last|previous)\s+(?:(\d{1,3})\s+)?(hours?|days?|weeks?|months?)\b"
-)
-
-
-def _upgrade_days(text: str) -> tuple[int, bool] | None:
-    """Return (days, today) for exactly one clear reporting period."""
-    today = re.search(r"\btoday\b", text) is not None
-    periods = list(_UPGRADE_PERIOD.finditer(text))
-    if today:
-        return None if periods else (1, True)
-    if len(periods) != 1:
-        return None
-    count, unit = int(periods[0][1] or 1), periods[0][2]
-    if unit.startswith("hour"):
-        # Only whole days can be measured; a bare "last hour" is not one.
-        days = count // 24 if count % 24 == 0 else 0
-    else:
-        days = count * (7 if unit.startswith("week") else 30 if unit.startswith("month") else 1)
-    return (days, False) if 1 <= days <= 365 else None
-
-
-def _upgrade_totals(db: Session, question: str) -> RoutedRequest | None:
-    """Answer plain media-upgrade count and size totals without a model."""
-    text = " ".join(question.lower().split())
-    if (
-        not re.search(r"\b(?:upgrades|upgraded)\b", text)
-        or not _UPGRADE_TOTAL.search(text)
-        or _UPGRADE_NOT_TOTAL.search(text)
-    ):
-        return None
-    period = _upgrade_days(text)
-    if period is None:
-        return None
-    days, today = period
-    name = "get_media_activity_summary"
-    arguments: dict[str, Any] = {"days": days}
-    if today:
-        arguments["today"] = True
-    result = execute_tool(db, name, arguments)
-    instances = result["instances"]
-    when = "today" if today else "in the past day" if days == 1 else f"in the past {days} days"
-    references = {"scope": "media_upgrades"}
-    if not instances:
-        answer = f"ServerSense has no Sonarr or Radarr activity recorded {when}."
-        return RoutedRequest("telemetry", True, answer, (name,), references)
-    least = "at least " if result["upgrade_evidence_truncated"] else ""
-
-    def describe(count: int, net: int, unknown: int) -> str:
-        upgrades = f"{least}**{count} confirmed upgrade{'s' if count != 1 else ''}**"
-        if not count:
-            return upgrades
-        if unknown >= count:
-            return f"{upgrades}, with no file sizes reported"
-        size = f"{upgrades}, net file size change **{_signed_bytes_display(net)}**"
-        if unknown:
-            size += f" ({unknown} with unknown size not included)"
-        return size
-
-    rows = [
-        (
-            str(instance),
-            str(group["provider"]),
-            int(group["confirmed_quality_upgrades"]),
-            int(group["known_upgrade_net_bytes"]),
-            int(group["upgrade_unknown_size_count"]),
-        )
-        for instance, group in sorted(instances.items())
-    ]
-    lines = [f"- {row[0]}: {describe(*row[2:])}" for row in rows]
-    upgraded = [row for row in rows if row[2]]
-    providers = [row[1] for row in upgraded]
-    if not upgraded:
-        answer = f"ServerSense found no confirmed media upgrades {when}."
-    elif len(set(providers)) == len(providers):
-        # Sonarr and Radarr hold different media, so one of each never overlaps.
-        total = describe(
-            sum(row[2] for row in upgraded),
-            sum(row[3] for row in upgraded),
-            sum(row[4] for row in upgraded),
-        )
-        answer = f"ServerSense found {total} {when}."
-        if len(upgraded) > 1:
-            answer += "\n\n" + "\n".join(lines)
-    else:
-        answer = (
-            f"Confirmed media upgrades {when}, listed separately because libraries "
-            "may overlap:\n\n" + "\n".join(lines)
-        )
-    unmatched = sum(
-        int(group["upgrade_deletions_without_matching_import"]) for group in instances.values()
-    )
-    notes = []
-    if unmatched:
-        notes.append(
-            f"{unmatched} more upgrade deletions had no matching import, so they are not counted."
-            if unmatched != 1
-            else "1 more upgrade deletion had no matching import, so it is not counted."
-        )
-    if upgraded:
-        notes.append(
-            "Net size compares new and replaced file sizes; actual array usage can differ."
-        )
-    if notes:
-        answer += "\n\n" + " ".join(notes)
-    return RoutedRequest("telemetry", True, answer, (name,), references)
-
-
 def route_request(db: Session, question: str) -> RoutedRequest:
     intent = classify_intent(question)
     text = question.lower()
@@ -450,9 +332,6 @@ def route_request(db: Session, question: str) -> RoutedRequest:
             True,
             "ServerSense and SENSE are read-only, so I can’t perform that action. I can inspect current telemetry and help you plan safe next steps.",
         )
-    upgrades = _upgrade_totals(db, question)
-    if upgrades is not None:
-        return upgrades
     # Explanation, diagnosis, recommendations, history, and general conversation benefit from AI.
     if intent in {"analysis", "troubleshooting", "recommendation", "historical", "general"}:
         return RoutedRequest(intent, False)

@@ -55,6 +55,40 @@ def _signed_bytes_display(value: int) -> str:
     return f"{sign}{amount:.1f} {units[index]}"
 
 
+def _is_size_key(key: str) -> bool:
+    words = key.split("_")
+    return "bytes" in words and "second" not in words and "count" not in words
+
+
+def model_view(value: Any) -> Any:
+    """Prepare a tool result for a model: readable sizes, local times only.
+
+    Small models misread raw byte counts by factors of 1,000, so every size becomes a
+    display string such as "+8.7 GB". A UTC timestamp is dropped when a local display
+    field accompanies it, which also keeps the prompt smaller.
+    """
+    if isinstance(value, list):
+        return [model_view(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if f"{key}_local_display" in value or (
+            key.endswith("_local") and f"{key}_display" in value
+        ):
+            continue
+        displays = {f"{key}_display", str(key).replace("_bytes", "") + "_display"}
+        if _is_size_key(str(key)) and any(name in value for name in displays):
+            continue
+        if _is_size_key(str(key)) and isinstance(item, (int, float)) and not isinstance(item, bool):
+            signed = any(word in str(key) for word in ("net", "change", "delta", "per_day"))
+            display = _signed_bytes_display(int(item))
+            result[key] = display if signed or item < 0 else display.lstrip("+")
+            continue
+        result[key] = model_view(item)
+    return result
+
+
 def server_overview(db: Session, _: dict[str, Any]) -> dict[str, Any]:
     storage = current_storage_reading(db)
     metrics = list(db.scalars(select(MetricSample).order_by(desc(MetricSample.timestamp)).limit(2)))
@@ -745,6 +779,71 @@ def media_activity_items(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "examined; matched_count is a lower bound and older events or pairings may be missing."
         )
     if args.get("upgrades_only", False):
+        # Totals cover every matched upgrade, not only the returned sample, so a model
+        # never has to add up sizes or count rows itself.
+        integrations = db.scalars(
+            select(Integration).where(
+                Integration.enabled.is_(True),
+                Integration.provider.in_(("sonarr", "radarr")),
+                *([Integration.provider == args["provider"]] if args.get("provider") else []),
+                *([Integration.name == args["instance"]] if args.get("instance") else []),
+            )
+        )
+        totals: dict[str, dict[str, Any]] = {
+            source.name: {
+                "provider": source.provider,
+                "confirmed_upgrades": 0,
+                "known_net_bytes_change": 0,
+                "unknown_size_count": 0,
+                "upgrade_deletions_without_matching_import": 0,
+            }
+            for source in integrations
+        }
+        for item in activities:
+            group = totals.setdefault(
+                item["instance"],
+                {
+                    "provider": item["provider"],
+                    "confirmed_upgrades": 0,
+                    "known_net_bytes_change": 0,
+                    "unknown_size_count": 0,
+                    "upgrade_deletions_without_matching_import": 0,
+                },
+            )
+            if item["event_type"] != "quality_upgraded":
+                group["upgrade_deletions_without_matching_import"] += 1
+            elif item["net_bytes_change"] is None:
+                group["confirmed_upgrades"] += 1
+                group["unknown_size_count"] += 1
+            else:
+                group["confirmed_upgrades"] += 1
+                group["known_net_bytes_change"] += item["net_bytes_change"]
+        with_upgrades = [group for group in totals.values() if group["confirmed_upgrades"]]
+        providers = [group["provider"] for group in with_upgrades]
+        combined = None
+        if len(with_upgrades) > 1 and len(set(providers)) == len(providers):
+            # Sonarr and Radarr never hold the same files, so one of each can be combined.
+            combined = {
+                key: sum(group[key] for group in with_upgrades)
+                for key in (
+                    "confirmed_upgrades",
+                    "known_net_bytes_change",
+                    "unknown_size_count",
+                )
+            }
+        result = {
+            "totals_by_instance": totals,
+            "combined_total": combined,
+            "totals_note": (
+                "Totals cover every matched upgrade in the period, including any not listed "
+                "in activities. Use them for counts and total size; never add activities. "
+                + (
+                    "Instances of the same provider may overlap, so never combine them."
+                    if len(set(providers)) != len(providers)
+                    else ""
+                )
+            ),
+        } | result
         known_changes = [
             item["net_bytes_change"]
             for item in selected_activities

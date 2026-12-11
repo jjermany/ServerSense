@@ -26,7 +26,7 @@ from serversense.services.ai_config import read_ai_config
 from serversense.services.model_fallback import FALLBACK_FIELDS, eligible_failure, fallback_config
 from serversense.services.notifications import dispatch_notifications
 from serversense.services.sense_router import Intent
-from serversense.services.tools import execute_tool
+from serversense.services.tools import execute_tool, model_view
 
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "timed_out", "interrupted"}
 RUNNING_STATUSES = {"gathering_context", "analyzing", "streaming"}
@@ -322,6 +322,7 @@ def _curated_context(
                 "Use get_storage_history.used_bytes_change_display as the only measured "
                 "storage delta. Media bytes are event totals, not array growth."
             )
+        result = model_view(result)
         encoded = json.dumps(result, default=str)
         allowance = (
             max(0, remaining // (len(selected_names) - index))

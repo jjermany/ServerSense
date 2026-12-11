@@ -148,6 +148,17 @@ def _new_conversation(db: Session, question: str) -> AIConversation:
     return conversation
 
 
+def _ai_routed(db: Session, question: str) -> RoutedRequest:
+    """With a model configured, SENSE AI answers every question except refused actions."""
+    routed = route_request(db, question)
+    if not routed.direct or routed.intent == "action":
+        return routed
+    config = read_ai_config(db)
+    if config.get("provider") == "disabled" or not config.get("model"):
+        return routed
+    return RoutedRequest(routed.intent, False)
+
+
 def _persist_direct(
     db: Session, conversation: AIConversation | None, question: str, routed: RoutedRequest
 ) -> tuple[AIConversation, AIMessage]:
@@ -234,7 +245,7 @@ async def send_chat(
     payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(current_user)
 ) -> ChatResponse:
     conversation = _conversation(db, payload.conversation_id)
-    routed = route_request(db, payload.message)
+    routed = _ai_routed(db, payload.message)
     if routed.direct:
         saved, _ = _persist_direct(db, conversation, payload.message, routed)
         return ChatResponse(
@@ -309,7 +320,7 @@ async def stream_chat(
     payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(current_user)
 ) -> StreamingResponse:
     conversation = _conversation(db, payload.conversation_id)
-    routed = route_request(db, payload.message)
+    routed = _ai_routed(db, payload.message)
     if routed.direct:
         saved, assistant = _persist_direct(db, conversation, payload.message, routed)
 

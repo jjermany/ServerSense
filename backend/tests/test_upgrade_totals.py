@@ -1,10 +1,11 @@
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
-import pytest
+from fastapi.testclient import TestClient
 
 from serversense.db import SessionLocal
-from serversense.services import sense_router
+from serversense.models import Integration, MediaActivity
 from serversense.services.ai import _required_tool
+from serversense.services.tools import execute_tool, model_view
 
 QUESTION = (
     "How many upgrades have we had in the past 7 days and how much net storage was "
@@ -12,103 +13,131 @@ QUESTION = (
 )
 
 
-def _group(provider: str, count: int, net: int, unknown: int = 0, unmatched: int = 0) -> Any:
-    return {
-        "provider": provider,
-        "confirmed_quality_upgrades": count,
-        "known_upgrade_net_bytes": net,
-        "upgrade_unknown_size_count": unknown,
-        "upgrade_deletions_without_matching_import": unmatched,
-    }
-
-
-def _ask(
-    monkeypatch: pytest.MonkeyPatch, instances: dict[str, Any], truncated: bool = False
-) -> tuple[sense_router.RoutedRequest, list[Any]]:
-    calls: list[Any] = []
-
-    def tool(_db: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        calls.append((name, arguments))
-        return {"instances": instances, "upgrade_evidence_truncated": truncated}
-
-    monkeypatch.setattr(sense_router, "execute_tool", tool)
-    with SessionLocal() as db:
-        return sense_router.route_request(db, QUESTION), calls
-
-
-def test_upgrade_total_question_is_answered_without_a_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    routed, calls = _ask(
-        monkeypatch,
-        {
-            "Movies": _group("radarr", 3, 5_000_000_000),
-            "TV": _group("sonarr", 4, -1_000_000_000, unknown=1, unmatched=2),
-        },
-    )
-    assert routed.direct
-    assert calls == [("get_media_activity_summary", {"days": 7})]
-    assert "**7 confirmed upgrades**, net file size change **+4.0 GB**" in routed.answer
-    assert "(1 with unknown size not included) in the past 7 days" in routed.answer
-    assert "- TV: **4 confirmed upgrades**, net file size change **-1.0 GB**" in routed.answer
-    assert "2 more upgrade deletions" in routed.answer
-    assert "actual array usage can differ" in routed.answer
-
-
-def test_overlapping_instances_are_never_summed(monkeypatch: pytest.MonkeyPatch) -> None:
-    routed, _ = _ask(
-        monkeypatch,
-        {"HD": _group("radarr", 1, 1_000), "UHD": _group("radarr", 2, 2_000)},
-    )
-    assert "3 confirmed" not in routed.answer
-    assert "listed separately" in routed.answer
-
-
-def test_missing_sizes_and_truncated_history_are_labeled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    routed, _ = _ask(monkeypatch, {"TV": _group("sonarr", 2, 0, unknown=2)}, truncated=True)
-    assert "at least **2 confirmed upgrades**, with no file sizes reported" in routed.answer
-    none, _ = _ask(monkeypatch, {"TV": _group("sonarr", 0, 0)})
-    assert "found no confirmed media upgrades in the past 7 days" in none.answer
-    empty, _ = _ask(monkeypatch, {})
-    assert "no Sonarr or Radarr activity recorded" in empty.answer
-
-
-@pytest.mark.parametrize(
-    ("question", "expected"),
-    [
-        ("how many quality upgrades today?", (1, True)),
-        ("number of upgrades in the last 2 weeks", (14, False)),
-        ("how many upgrades in the past 24 hours", (1, False)),
-    ],
-)
-def test_upgrade_periods(question: str, expected: tuple[int, bool]) -> None:
-    assert sense_router._upgrade_days(question) == expected
-
-
-@pytest.mark.parametrize(
-    "question",
-    [
-        "Why did we have so many upgrades in the past 7 days and how much space?",
-        "Which upgrades happened in the past 7 days and how many?",
-        "How many movie upgrades in the past 7 days?",
-        "How many upgrades have we had?",
-        "How many Docker container upgrades in the past 7 days?",
-        "How many upgrades in the past 7 days versus the last month?",
-        "How many upgrades in the last 5 hours?",
-    ],
-)
-def test_other_upgrade_questions_still_reach_sense_ai(question: str) -> None:
-    with SessionLocal() as db:
-        assert sense_router._upgrade_totals(db, question) is None
-
-
 def test_upgrade_questions_gather_upgrade_evidence_without_a_media_word() -> None:
     assert _required_tool(QUESTION, []) == "get_quality_upgrades"
     assert _required_tool("How many Docker upgrades were there?", []) is None
 
 
-def test_real_media_summary_supplies_every_field() -> None:
+def test_model_view_gives_readable_sizes_and_local_times_only() -> None:
+    view = model_view(
+        {
+            "net_bytes_change": 8_700_000_000,
+            "previous_bytes": 6_000_000_000,
+            "free_bytes": 1_500_000_000_000,
+            "used_bytes_change": -2_000_000_000,
+            "used_bytes_change_display": "-2.0 GB",
+            "bytes_per_day": 39_000_000_000.5,
+            "rx_bytes_per_second": 1200,
+            "timestamp": "2026-12-11T18:00:00+00:00",
+            "timestamp_local_display": "December 11, 2026 at 12:00 PM CST",
+            "items": [{"bytes": 5_000_000, "bytes_known": True}],
+            "known_upgrade_net_bytes": 4,
+            "known_upgrade_net_display": "+4 B",
+            "count": 3,
+        }
+    )
+    assert view == {
+        "net_bytes_change": "+8.7 GB",
+        "previous_bytes": "6.0 GB",
+        "free_bytes": "1.5 TB",
+        "used_bytes_change_display": "-2.0 GB",
+        "bytes_per_day": "+39.0 GB",
+        "rx_bytes_per_second": 1200,
+        "timestamp_local_display": "December 11, 2026 at 12:00 PM CST",
+        "items": [{"bytes": "5.0 MB", "bytes_known": True}],
+        "known_upgrade_net_display": "+4 B",
+        "count": 3,
+    }
+
+
+def test_upgrade_totals_cover_every_match_and_never_need_adding() -> None:
+    now = datetime.now(UTC)
     with SessionLocal() as db:
-        assert sense_router.route_request(db, QUESTION).direct
+        names = []
+        for provider in ("radarr", "sonarr"):
+            source = Integration(
+                provider=provider, name=f"Totals {provider}", enabled=True, config={}
+            )
+            db.add(source)
+            db.flush()
+            names.append(source.name)
+        movies = db.query(Integration).filter_by(name="Totals radarr").one()
+        for index in range(3):
+            common = {
+                "integration_id": movies.id,
+                "provider": "radarr",
+                "instance_name": movies.name,
+                "media_type": "movie",
+                "title": f"Film {index}",
+                "provider_media_id": 900 + index,
+            }
+            db.add_all(
+                [
+                    MediaActivity(
+                        **common,
+                        external_id=f"totals-del-{index}",
+                        occurred_at=now - timedelta(hours=index + 1),
+                        event_type="file_deleted",
+                        is_upgrade=True,
+                        bytes=1_000_000_000,
+                        quality="WEBDL-1080p",
+                    ),
+                    MediaActivity(
+                        **common,
+                        external_id=f"totals-imp-{index}",
+                        occurred_at=now - timedelta(hours=index + 1) + timedelta(seconds=5),
+                        event_type="imported",
+                        is_upgrade=False,
+                        bytes=3_000_000_000,
+                        quality="Bluray-2160p",
+                    ),
+                ]
+            )
+        db.commit()
+        result = execute_tool(db, "get_quality_upgrades", {"days": 7, "limit": 1})
+    totals = result["totals_by_instance"]
+    assert totals["Totals radarr"]["confirmed_upgrades"] == 3
+    assert totals["Totals radarr"]["known_net_bytes_change"] == 6_000_000_000
+    assert totals["Totals sonarr"]["confirmed_upgrades"] == 0
+    assert result["returned_count"] == 1
+    assert model_view(totals)["Totals radarr"]["known_net_bytes_change"] == "+6.0 GB"
+    assert list(result)[0] == "totals_by_instance"
+
+
+def test_configured_ai_answers_telemetry_questions(
+    authenticated_client: TestClient,
+) -> None:
+    from serversense.models import Setting
+
+    with SessionLocal() as db:
+        row = db.get(Setting, "ai")
+        original = dict(row.value) if row else None
+        if row is None:
+            row = Setting(key="ai", value={}, secret=True)
+            db.add(row)
+        row.value = (original or {}) | {
+            "provider": "ollama",
+            "model": "m",
+            "endpoint": "http://o.test",
+        }
+        db.commit()
+    try:
+        stream = authenticated_client.post(
+            "/api/ai/chat/stream", json={"message": "How much storage is free?"}
+        )
+        assert "Queued for SENSE AI" in stream.text.split("\n\n")[0]
+        action = authenticated_client.post("/api/ai/chat", json={"message": "Restart Plex"})
+        assert action.json()["source"] == "serversense"
+        direct = authenticated_client.post(
+            "/api/ai/direct", json={"message": "How much storage is free?"}
+        )
+        assert direct.json()["source"] == "serversense"
+    finally:
+        with SessionLocal() as db:
+            row = db.get(Setting, "ai")
+            assert row is not None
+            if original is None:
+                db.delete(row)
+            else:
+                row.value = original
+            db.commit()
