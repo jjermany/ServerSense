@@ -300,9 +300,11 @@ def _required_tool(question: str, history: Sequence[dict[str, str]]) -> str | No
         "grab",
         "media",
     )
+    software = ("docker", "container", "plugin", "unraid", "firmware", "software", "hardware")
     if (
         "quality upgrade" in current
         or "quality upgraded" in current
+        or ("upgrades" in current and not any(term in current for term in software))
         or (
             any(term in current for term in ("upgrade", "upgraded"))
             and any(term in f"{current} {history_text}" for term in media_terms)
@@ -497,6 +499,8 @@ async def _provider_turn(
                 if content_length > 65_536:
                     raise ValueError("SENSE provider exceeded the response size limit")
                 content_parts.append(text)
+                if model_context.is_garbled("".join(content_parts)[-model_context.GARBLED_TAIL :]):
+                    raise model_context.GarbledOutputError
                 yield text
             for fragment in delta.get("tool_calls") or []:
                 index = int(fragment.get("index", len(calls)))
@@ -578,6 +582,7 @@ async def _ollama_turn(
         )
         return
     content_parts: list[str] = []
+    content_tail = thinking_tail = ""
     content_length = 0
     calls: list[dict[str, Any]] = []
     finish_reason: str | None = None
@@ -604,12 +609,21 @@ async def _ollama_turn(
             message = chunk.get("message") or {}
             if not isinstance(message, dict):
                 raise ValueError("SENSE provider returned an invalid stream event")
+            # Hidden reasoning can break down too; stop before it uses the whole runtime.
+            thinking = message.get("thinking")
+            if thinking:
+                thinking_tail = (thinking_tail + str(thinking))[-model_context.GARBLED_TAIL :]
+                if model_context.is_garbled(thinking_tail):
+                    raise model_context.GarbledOutputError
             content = message.get("content")
             if content:
                 text = str(content)
                 content_length += len(text)
                 if content_length > 65_536:
                     raise ValueError("SENSE provider exceeded the response size limit")
+                content_tail = (content_tail + text)[-model_context.GARBLED_TAIL :]
+                if model_context.is_garbled(content_tail):
+                    raise model_context.GarbledOutputError
                 content_parts.append(text)
                 yield text
             for fragment in message.get("tool_calls") or []:
@@ -713,6 +727,10 @@ async def chat_stream(
 ) -> AsyncIterator[ChatEvent]:
     provider = config.get("provider", "disabled")
     model = str(config.get("model", ""))
+    # Feeding earlier garbage back to a model encourages it to repeat it.
+    history = [
+        item for item in history if not model_context.is_garbled(str(item.get("content") or ""))
+    ]
     if provider == "disabled" or not model:
         answer, tools = _fallback(db, question)
         yield ChatEvent("delta", answer)
@@ -744,6 +762,10 @@ async def chat_stream(
     tool_mode = str(config.get("tool_calling", "auto"))
     ceiling = min(max(int(config.get("context_window", 131_072)), 1024), 262_144)
     curated_context = config.get("curated_context")
+    if curated_context and model_context.is_garbled(
+        str(curated_context.get("conversation_summary") or "")
+    ):
+        curated_context = curated_context | {"conversation_summary": ""}
     essential_size = _encoded_size(
         _provider_messages(
             question,
@@ -776,9 +798,16 @@ async def chat_stream(
             reasoning_field, think = None, None
             stored = config.get("reasoning_effort")
             if mode == "ollama_native":
-                think, reasoning_level = model_context.native_think(stored, profile)
                 loaded = profile.context_length if profile.context_source == "loaded" else None
-                return min(ceiling, model_context.ollama_dynamic_ceiling(profile))
+                window = min(ceiling, model_context.ollama_dynamic_ceiling(profile))
+                if model_context.is_unstable(endpoint, model):
+                    # This model recently returned garbage: use a small context, no thinking.
+                    stored = "off"
+                    window = min(window, model_context.SAFE_OLLAMA_CONTEXT)
+                    if loaded is not None and loaded > window:
+                        loaded = None
+                think, reasoning_level = model_context.native_think(stored, profile)
+                return window
             if mode == "codex":
                 reasoning_level = None
                 return ceiling
@@ -805,6 +834,7 @@ async def chat_stream(
         context_retry_used = False
         provider_limited = False
         think_retry_used = False
+        garbled_retry_used = False
         turn_number = 0
         while turn_number <= max_calls:
             outgoing_messages = [dict(message) for message in messages]
@@ -899,6 +929,26 @@ async def chat_stream(
                             yield ChatEvent("delta", item)
                         else:
                             turn = item
+                except model_context.GarbledOutputError:
+                    # Clear what was shown so garbage is never saved as a partial answer.
+                    yield ChatEvent("reset")
+                    if mode != "ollama_native" or garbled_retry_used:
+                        raise
+                    garbled_retry_used = True
+                    model_context.mark_unstable(endpoint, model)
+                    yield ChatEvent(
+                        "activity",
+                        "The model returned unreadable text. Retrying with safer settings…",
+                    )
+                    plan = plan_for(configure_mode(), tool_mode)
+                    messages = _fit_messages(
+                        question, history, current_time, timezone.name, curated_context, plan.budget
+                    )
+                    num_ctx_floor = 0
+                    context_retry_used = False
+                    turn_number = 0
+                    restart_turn = True
+                    break
                 except httpx.HTTPStatusError as exc:
                     # Blank output before an empty-answer retry is not a partial answer.
                     if "".join(turn_parts).strip():

@@ -14,6 +14,7 @@ credentials. Callers must not hold a SQLite transaction open across these reques
 """
 
 import json
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -96,9 +97,57 @@ _v1_only: "OrderedDict[str, float]" = OrderedDict()
 _V1_ONLY_TTL_SECONDS = 600.0
 
 
+# A local model whose inference has broken numerically repeats the lowest vocabulary
+# entries, which are punctuation. Markdown rules and table borders are not included.
+_GARBLED = re.compile(r"""(?:[!"#$%&'(),/:;<>?@\[\]^`{}\\]\s*){40}""")
+GARBLED_TAIL = 400
+SAFE_OLLAMA_CONTEXT = OLLAMA_CONTEXT_STEPS[0]
+_unstable: "OrderedDict[tuple[str, str], float]" = OrderedDict()
+_UNSTABLE_TTL_SECONDS = 24 * 3600.0
+
+
+class GarbledOutputError(RuntimeError):
+    """The model produced meaningless punctuation; carries only a safe message."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The model returned unreadable text, so ServerSense stopped it. This usually "
+            "means the model server had a GPU problem. Restart it, then retry."
+        )
+
+
+def is_garbled(text: str) -> bool:
+    return _GARBLED.search(text) is not None
+
+
+def _unstable_key(endpoint: str, model: str) -> tuple[str, str]:
+    return endpoint.rstrip("/").lower(), model.strip()
+
+
+def mark_unstable(endpoint: str, model: str) -> None:
+    """Use conservative settings for a while after an Ollama model returned garbage."""
+    key = _unstable_key(endpoint, model)
+    _unstable[key] = time.monotonic() + _UNSTABLE_TTL_SECONDS
+    _unstable.move_to_end(key)
+    while len(_unstable) > _CACHE_SIZE:
+        _unstable.popitem(last=False)
+
+
+def is_unstable(endpoint: str, model: str) -> bool:
+    key = _unstable_key(endpoint, model)
+    expires = _unstable.get(key)
+    if expires is None:
+        return False
+    if expires < time.monotonic():
+        _unstable.pop(key, None)
+        return False
+    return True
+
+
 def clear_cache() -> None:
     _cache.clear()
     _v1_only.clear()
+    _unstable.clear()
 
 
 def mark_v1_only(endpoint: str) -> None:
@@ -615,6 +664,9 @@ def ollama_native_complete(
     cached = _cache_get(("ollama", endpoint.lower(), model))
     ceiling = ollama_dynamic_ceiling(cached) if cached else OLLAMA_DYNAMIC_CONTEXT_CAP
     loaded = cached.context_length if cached and cached.context_source == "loaded" else None
+    if is_unstable(endpoint, model):
+        ceiling = min(ceiling, SAFE_OLLAMA_CONTEXT)
+        loaded = loaded if loaded is not None and loaded <= ceiling else None
     chars = len(json.dumps(messages, ensure_ascii=False))
     needed = -(-chars // 3) + max_tokens + 64
     payload: dict[str, Any] = {
@@ -641,4 +693,8 @@ def ollama_native_complete(
         raise
     body = response.json()
     message = body.get("message") if isinstance(body, dict) else None
-    return True, message.get("content") if isinstance(message, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str) and is_garbled(content):
+        mark_unstable(endpoint, model)
+        raise ValueError("The model returned unreadable text")
+    return True, content

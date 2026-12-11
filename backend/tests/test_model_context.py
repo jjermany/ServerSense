@@ -12,7 +12,7 @@ from pytest import MonkeyPatch
 from serversense.db import SessionLocal
 from serversense.models import Setting
 from serversense.services import http_requests, model_context
-from serversense.services.ai import ProviderContextLimitError, _ollama_turn, chat
+from serversense.services.ai import ProviderContextLimitError, _ollama_turn, chat, chat_stream
 from serversense.services.ai_config import (
     MANAGED_AI_SETTINGS,
     PUBLIC_AI_FIELDS,
@@ -663,6 +663,64 @@ async def test_context_overflow_after_a_blank_thinking_answer_still_resizes(
         answer, _, _ = await chat(db, "Why is my server slow?", _ollama_config())
     assert answer == "Fits now."
     assert [payload["options"]["num_ctx"] for _, payload in chats] == [8192, 8192, 16384]
+
+
+@pytest.mark.parametrize("field", ["content", "thinking"])
+async def test_garbled_output_is_discarded_and_retried_with_safe_settings(
+    monkeypatch: MonkeyPatch, field: str
+) -> None:
+    garbage = [
+        {"message": {"role": "assistant", "content": "", field: "!#"}, "done": False}
+        for _ in range(200)
+    ]
+
+    def handler(payload: dict[str, Any]) -> httpx.Response:
+        if payload["options"]["num_ctx"] > 8192:
+            return httpx.Response(200, stream=httpx.ByteStream(_ndjson(*garbage)))
+        return _answer("A readable answer.")
+
+    chats = _install(monkeypatch, handler, show=THINKING_SHOW, loaded=16384)
+    history = [
+        {"role": "assistant", "content": "!#" * 100},
+        {"role": "user", "content": "Earlier question"},
+    ]
+    with SessionLocal() as db:
+        answer, _, _ = await chat(db, "Why is my server slow?", _ollama_config(), history)
+        await chat(db, "Why is my server slow?", _ollama_config())
+    assert answer == "A readable answer."
+    # The next question starts with the safe settings instead of failing first.
+    assert [payload["options"]["num_ctx"] for _, payload in chats] == [16384, 8192, 8192]
+    assert [payload["think"] for _, payload in chats] == [True, False, False]
+    assert "!#!#" not in json.dumps(chats)
+    assert "Earlier question" in json.dumps(chats[0])
+
+
+async def test_repeated_garbled_output_fails_clearly_and_is_not_kept(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    chats = _install(monkeypatch, lambda payload: _answer("!#" * 100), show=THINKING_SHOW)
+    events: list[str] = []
+    with SessionLocal() as db, pytest.raises(model_context.GarbledOutputError) as caught:
+        async for event in chat_stream(db, "Why is my server slow?", _ollama_config()):
+            events.append(event.kind)
+    assert len(chats) == 2
+    assert events[-1] == "reset" and "delta" not in events
+    assert "unreadable text" in _safe_error(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("!# " * 60, True),
+        ("!" * 60, True),
+        ("@" * 60, True),
+        ("| --- | --- |\n" * 20, False),
+        ("-" * 200, False),
+        ('Disk 1: 35 C (healthy); "ok"!! ' * 20, False),
+    ],
+)
+def test_garbled_text_detection(text: str, expected: bool) -> None:
+    assert model_context.is_garbled(text) is expected
 
 
 async def test_openai_compatible_context_rejection_retries_once_at_half_budget(
