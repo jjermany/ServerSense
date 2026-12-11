@@ -1,9 +1,41 @@
+import json
+import re
 import zlib
 from typing import Any
 
 import httpx
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+PROVIDER_ERROR_BODY_LIMIT = 8 * 1024
+_PROVIDER_ERROR_DETAIL_CHARS = 200
+
+
+class ProviderHTTPError(httpx.HTTPStatusError):
+    """A provider HTTP failure carrying only a short, sanitized server reason."""
+
+    def __init__(
+        self, message: str, *, request: httpx.Request, response: httpx.Response, detail: str
+    ) -> None:
+        super().__init__(message, request=request, response=response)
+        self.provider_detail = detail
+
+
+def provider_error_detail(body: bytes) -> str:
+    """Extract a bounded single-line error reason from an OpenAI/Ollama error body."""
+    try:
+        payload = json.loads(body.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        error = error.get("message")
+    if not isinstance(error, str):
+        return ""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", error)
+    text = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", text).split())
+    if len(text) > _PROVIDER_ERROR_DETAIL_CHARS:
+        text = text[: _PROVIDER_ERROR_DETAIL_CHARS - 1].rstrip() + "…"
+    return text
 
 
 class BoundedDecoder:
@@ -50,13 +82,35 @@ class BoundedDecoder:
             raise ValueError("External service returned incomplete compressed data")
 
 
+def _raise_for_status(response: httpx.Response) -> None:
+    """Raise like httpx, keeping a short sanitized reason from a JSON error body."""
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        body = bytearray()
+        try:
+            decoder = BoundedDecoder(
+                response.headers.get("content-encoding", ""), PROVIDER_ERROR_BODY_LIMIT
+            )
+            for chunk in response.iter_raw():
+                body.extend(decoder.feed(chunk))
+        except (httpx.HTTPError, httpx.StreamError, ValueError):
+            pass
+        raise ProviderHTTPError(
+            str(exc),
+            request=exc.request,
+            response=exc.response,
+            detail=provider_error_detail(bytes(body)),
+        ) from exc
+
+
 def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
     kwargs["follow_redirects"] = False
     request_headers = httpx.Headers(kwargs.get("headers") or {})
     request_headers["Accept-Encoding"] = "gzip, deflate"
     kwargs["headers"] = request_headers
     with httpx.stream(method, url, **kwargs) as response:
-        response.raise_for_status()
+        _raise_for_status(response)
         decoder = BoundedDecoder(response.headers.get("content-encoding", ""), MAX_RESPONSE_BYTES)
         body = bytearray()
         for chunk in response.iter_raw():

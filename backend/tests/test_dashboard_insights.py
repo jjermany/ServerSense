@@ -63,8 +63,8 @@ def test_dashboard_summary_is_opt_in_bounded_and_cached(monkeypatch: MonkeyPatch
         assert "12-hour format with AM or PM" in payload["messages"][0]["content"]
         assert "never call them scheduled imports" in payload["messages"][0]["content"]
         facts = json.loads(payload["messages"][1]["content"].split("\n", 1)[1])
-        assert "media_inventory_changes_7_days" in facts
-        assert "evidence_note" in facts["media_inventory_changes_7_days"]
+        assert facts["array"]["scope"]
+        assert len(payload["messages"][1]["content"]) < 4_500
         return httpx.Response(
             200,
             request=httpx.Request("POST", url),

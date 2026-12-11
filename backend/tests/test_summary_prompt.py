@@ -1,0 +1,213 @@
+import json
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from serversense.db import Base
+from serversense.models import StorageSample
+from serversense.services import dashboard_insights as insights
+from serversense.services import http_requests
+
+CONFIG = {
+    "provider": "ollama",
+    "model": "m",
+    "endpoint": "http://ollama.test",
+    "dashboard_summaries": True,
+}
+
+
+@pytest.fixture
+def db() -> Iterator[Session]:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(
+            StorageSample(
+                timestamp=datetime.now(UTC),
+                total_bytes=10,
+                used_bytes=4,
+                free_bytes=6,
+                source="unraid_array",
+            )
+        )
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+@pytest.fixture
+def failing_server() -> Iterator[tuple[str, dict[str, Any]]]:
+    reply: dict[str, Any] = {"status": 500, "body": b"{}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(reply["status"])
+            self.send_header("Content-Length", str(len(reply["body"])))
+            self.end_headers()
+            self.wfile.write(reply["body"])
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}", reply
+    server.shutdown()
+    server.server_close()
+
+
+def _fail(db: Session, url: str) -> tuple[dict[str, Any], str]:
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        insights.refresh_dashboard_summary(db, CONFIG | {"endpoint": url}, force=True)
+    failure = insights.record_dashboard_summary_failure(db, CONFIG, caught.value)
+    insights.set_dashboard_refresh_state(db, "failed")
+    db.commit()
+    return failure.data, insights.dashboard_summary_status(db, CONFIG)["failure_guidance"]
+
+
+def test_dashboard_shows_the_model_servers_status_and_reason(
+    db: Session, failing_server: tuple[str, dict[str, Any]]
+) -> None:
+    url, reply = failing_server
+    reply["body"] = json.dumps({"error": "parser\n failed sk-secret123 " + "x" * 500}).encode()
+    data, guidance = _fail(db, url)
+    assert data["http_status"] == 500
+    assert guidance.startswith("The model server returned HTTP 500: parser failed [redacted] x")
+    assert "Check its log" in guidance
+    assert "secret123" not in str(data)
+    assert len(data["http_detail"]) <= 200
+
+
+@pytest.mark.parametrize("body", [b"", b"<html>oops</html>", b"x" * 100_000])
+def test_unreadable_error_body_still_reports_the_status(
+    db: Session, failing_server: tuple[str, dict[str, Any]], body: bytes
+) -> None:
+    url, reply = failing_server
+    reply["body"] = body
+    data, guidance = _fail(db, url)
+    assert "http_detail" not in data
+    assert guidance.startswith("The model server returned HTTP 500. ")
+
+
+def test_authentication_error_text_is_never_kept(
+    db: Session, failing_server: tuple[str, dict[str, Any]]
+) -> None:
+    url, reply = failing_server
+    reply.update(status=401, body=b'{"error": "Incorrect key abc123"}')
+    data, guidance = _fail(db, url)
+    assert data["reason"] == "authentication"
+    assert "abc123" not in str(data) + guidance
+    assert "HTTP 401" in guidance
+
+
+def _busy_facts(size: int) -> dict[str, Any]:
+    long = "Very long name " * 20
+    change = {"count": 900, "known_logical_net_display": "-1.2 TB"}
+    return {
+        "current_local_time": "January 1, 2030 at 1:00 PM CST",
+        "storage": {
+            "current": {"scope": "combined_array_data_disks"},
+            "forecasts": [
+                {
+                    "window_days": d,
+                    "bytes_per_day": 1e9,
+                    "days_remaining": 50.4,
+                    "confidence": "high",
+                }
+                for d in (7, 30, 90)
+            ],
+        },
+        "resources": {"cpu_percent": 1.0, "memory_percent": 2.0, "load_1m": 3.0},
+        "disks": [
+            {"name": f"disk{i}", "temperature_c": 30.0 + i, "smart_status": "healthy"}
+            for i in range(32)
+        ],
+        "containers": [
+            {"name": long, "status": "exited", "health": "unhealthy"} for _ in range(64)
+        ],
+        "active_alerts": [
+            {"severity": "critical", "title": long, "message": long * 4} for _ in range(5)
+        ],
+        "media_activity_7_days": {
+            "measured_storage_change_bytes": -5_000_000_000,
+            "instances": {
+                f"{long}{i}": {
+                    "events": {"imported": 5},
+                    "confirmed_quality_upgrades": 4,
+                    "known_upgrade_net_display": "+1.0 GB",
+                    "upgrade_unknown_size_count": 2,
+                }
+                for i in range(size)
+            },
+            "confirmed_upgrade_titles": [{"title": long, "series": long}] * 10,
+            "upgrade_evidence_truncated": True,
+        },
+        "media_inventory_changes_7_days": {
+            "instances": [
+                {
+                    "instance": long,
+                    "status": "failed",
+                    "baseline_covers_requested_start": False,
+                    "baseline_at_local_display": "December 30, 2029 at 1:00 PM CST",
+                    "known_logical_net_display": "-1.2 TB",
+                    "unknown_size_count": 3,
+                    "boundary_crossing_changes_excluded_from_totals": 2,
+                    "changes": {"added": change, "removed": change, "replaced": change},
+                }
+            ]
+            * size,
+            "items": [
+                {
+                    "instance": long,
+                    "change_type": "removed",
+                    "before": {"title": f"Title {n}"},
+                    "after": None,
+                    "logical_net_bytes": -n,
+                    "logical_net_display": f"-{n}.0 B",
+                }
+                for n in range(10)
+            ],
+        },
+        "upcoming_media_24_hours": {
+            "items": [{"title": long, "scheduled_at_local_display": "1:00 PM"}] * 30
+        },
+    }
+
+
+@pytest.mark.parametrize("size", [1, 20])
+def test_model_prompt_stays_small_and_keeps_essential_facts(size: int) -> None:
+    text = insights._model_facts(_busy_facts(size))
+    facts = json.loads(text)
+    assert len(text) <= insights.MAX_MODEL_FACT_CHARS
+    assert len(facts["alerts"]) == 3
+    assert facts["array"]["measured_change_7_days"] == "-5.0 GB"
+    assert [item["window_days"] for item in facts["array"]["forecasts"]] == [7, 30]
+    # About three characters per token: roughly 2,000 tokens in all.
+    assert len(insights.SYSTEM_PROMPT) + len(text) < 6_600
+
+
+def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
+    inventory = insights._compact_inventory(_busy_facts(1)["media_inventory_changes_7_days"])
+    instance = inventory["instances"][0]
+    assert instance["scan"] == "failed"
+    assert instance["tracking_since"].startswith("December 30")
+    assert instance["unknown_sizes"] == 3
+    assert instance["changes"]["removed"] == "900 (-1.2 TB)"
+    assert [item["title"] for item in inventory["largest_changes"]] == ["Title 9", "Title 8"]
+
+
+def test_successful_response_body_is_still_returned(
+    failing_server: tuple[str, dict[str, Any]],
+) -> None:
+    url, reply = failing_server
+    reply.update(status=200, body=b'{"ok": true}')
+    assert http_requests.post(url, json={}).json() == {"ok": True}

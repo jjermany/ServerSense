@@ -9,7 +9,12 @@ import httpx
 from sqlalchemy.orm import Session
 
 from serversense.services import codex, model_context
-from serversense.services.http_requests import BoundedDecoder
+from serversense.services.http_requests import (
+    PROVIDER_ERROR_BODY_LIMIT,
+    BoundedDecoder,
+    ProviderHTTPError,
+    provider_error_detail,
+)
 from serversense.services.timezones import local_time, time_zone_details
 from serversense.services.tools import execute_tool, tool_definitions
 from serversense.services.urls import validate_http_url
@@ -34,59 +39,27 @@ class ChatEvent:
     model: str = ""
 
 
-_PROVIDER_ERROR_BODY_LIMIT = 8 * 1024
-_PROVIDER_ERROR_DETAIL_CHARS = 200
-
-
-class ProviderHTTPError(httpx.HTTPStatusError):
-    """A provider HTTP failure carrying only a short, sanitized server reason."""
-
-    def __init__(
-        self, message: str, *, request: httpx.Request, response: httpx.Response, detail: str
-    ) -> None:
-        super().__init__(message, request=request, response=response)
-        self.provider_detail = detail
-
-
-def _provider_error_detail(body: bytes) -> str:
-    """Extract a bounded single-line error reason from an OpenAI/Ollama error body."""
-    try:
-        payload = json.loads(body.decode("utf-8", errors="replace"))
-    except (json.JSONDecodeError, ValueError):
-        return ""
-    error = payload.get("error") if isinstance(payload, dict) else None
-    if isinstance(error, dict):
-        error = error.get("message")
-    if not isinstance(error, str):
-        return ""
-    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", error)
-    text = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", text).split())
-    if len(text) > _PROVIDER_ERROR_DETAIL_CHARS:
-        text = text[: _PROVIDER_ERROR_DETAIL_CHARS - 1].rstrip() + "…"
-    return text
-
-
 async def _raise_provider_status(response: httpx.Response) -> None:
     if response.is_success:
         return
     body = bytearray()
     decoder = BoundedDecoder(
-        response.headers.get("content-encoding", ""), _PROVIDER_ERROR_BODY_LIMIT
+        response.headers.get("content-encoding", ""), PROVIDER_ERROR_BODY_LIMIT
     )
     try:
         async for chunk in response.aiter_raw():
             body.extend(decoder.feed(chunk))
-            if len(body) >= _PROVIDER_ERROR_BODY_LIMIT:
+            if len(body) >= PROVIDER_ERROR_BODY_LIMIT:
                 break
     except httpx.StreamConsumed:
-        body = bytearray(response.content[:_PROVIDER_ERROR_BODY_LIMIT])
+        body = bytearray(response.content[:PROVIDER_ERROR_BODY_LIMIT])
     except (httpx.HTTPError, ValueError):
         pass
     raise ProviderHTTPError(
         f"Model endpoint returned HTTP {response.status_code}",
         request=response.request,
         response=response,
-        detail=_provider_error_detail(bytes(body[:_PROVIDER_ERROR_BODY_LIMIT])),
+        detail=provider_error_detail(bytes(body[:PROVIDER_ERROR_BODY_LIMIT])),
     )
 
 
@@ -623,7 +596,7 @@ async def _ollama_turn(
             if not isinstance(chunk, dict):
                 raise ValueError("SENSE provider returned an invalid stream event")
             if chunk.get("error"):
-                detail = _provider_error_detail(json.dumps({"error": chunk["error"]}).encode())
+                detail = provider_error_detail(json.dumps({"error": chunk["error"]}).encode())
                 raise RuntimeError(
                     "The model provider reported an error while streaming"
                     + (f": {detail}" if detail else ".")
