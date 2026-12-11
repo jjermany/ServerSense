@@ -24,7 +24,7 @@ from serversense.services.permissions import ActionRequest, ActionRisk, policy
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
-    latest_storage_sample,
+    current_storage_reading,
     storage_scope,
     storage_window_summary,
 )
@@ -56,7 +56,7 @@ def _signed_bytes_display(value: int) -> str:
 
 
 def server_overview(db: Session, _: dict[str, Any]) -> dict[str, Any]:
-    storage = latest_storage_sample(db)
+    storage = current_storage_reading(db)
     metrics = list(db.scalars(select(MetricSample).order_by(desc(MetricSample.timestamp)).limit(2)))
     metric = metrics[0] if metrics else None
     network = calculate_network_rates(metrics[1] if len(metrics) > 1 else None, metric)
@@ -173,7 +173,8 @@ def storage_history(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def storage_forecast(db: Session, _: dict[str, Any]) -> dict[str, Any]:
-    latest, forecasts = current_storage_forecasts(db)
+    forecasts = current_storage_forecasts(db)[1]
+    latest = current_storage_reading(db)
     return {
         "current": {
             "total_bytes": latest.total_bytes,

@@ -139,6 +139,7 @@ def test_managed_values_override_saved_legacy_tuning() -> None:
         db.merge(row)
         db.commit()
         config = read_ai_config(db)
+    assert config["max_runtime_seconds"] == config["timeout_seconds"] == 300
     for key, value in MANAGED_AI_SETTINGS.items():
         assert config[key] == value
     # Older Codex settings migrate into the unified reasoning field.
@@ -189,7 +190,7 @@ def test_ai_settings_api_returns_only_user_fields_and_ignores_legacy_tuning(
         config = read_ai_config(db, include_secret=True)
         assert config["api_key"] == "first-secret"
         assert config["fallback_api_key"] == "fallback-secret"
-        assert config["timeout_seconds"] == MANAGED_AI_SETTINGS["timeout_seconds"]
+        assert config["max_runtime_seconds"] == 300
 
     fetched = authenticated_client.get("/api/settings/ai").json()
     assert set(fetched) == set(PUBLIC_AI_FIELDS)

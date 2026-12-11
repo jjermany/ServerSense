@@ -1802,6 +1802,11 @@ button {
 .settings-card .settings-field > label {
   margin: 0;
 }
+.timeout-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
 .settings-field > small,
 .settings-field .model-meta {
   color: var(--faint);

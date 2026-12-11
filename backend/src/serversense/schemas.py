@@ -67,7 +67,7 @@ _REASONING_PATTERN = "^(default|off|on|low|medium|high)$"
 
 
 class AISettings(BaseModel):
-    """User-facing SENSE choices. ServerSense manages every tuning bound itself.
+    """User-facing SENSE choices. ServerSense manages every other tuning bound.
 
     Unknown fields, including tuning values sent by older clients, are ignored.
     """
@@ -85,6 +85,7 @@ class AISettings(BaseModel):
     fallback_api_key: str | None = Field(default=None, max_length=500)
     fallback_reasoning_effort: str = Field(default="default", pattern=_REASONING_PATTERN)
     conversation_retention_days: int = Field(default=30, ge=1, le=365)
+    response_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     notify_long_running_jobs: bool = True
     browser_notifications: bool = False
     proactive_insights: bool = False

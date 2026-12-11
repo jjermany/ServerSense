@@ -121,6 +121,7 @@ export type AIConfig = {
   fallback_api_key_configured?: boolean;
   fallback_reasoning_effort?: string | null;
   conversation_retention_days: number;
+  response_timeout_seconds: number;
   notify_long_running_jobs: boolean;
   browser_notifications: boolean;
   proactive_insights: boolean;

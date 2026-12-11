@@ -17,6 +17,7 @@ const aiConfig = {
   fallback_api_key_configured: false,
   fallback_reasoning_effort: null as string | null,
   conversation_retention_days: 30,
+  response_timeout_seconds: 300,
   notify_long_running_jobs: true,
   browser_notifications: false,
   proactive_insights: false,
@@ -197,7 +198,7 @@ describe("AI settings", () => {
     for (const field of REMOVED_FIELDS) {
       expect(container.querySelector(`[name="${field}"]`)).toBeNull();
     }
-    for (const label of [/Context window/i, /Temperature/i, /Maximum tool calls/i, /timeout/i, /Maximum runtime/i, /Concurrent AI jobs/i, /queued jobs/i, /Maximum AI context/i, /Maximum telemetry/i, /Background after/i, /Tool compatibility/i, /response tokens/i, /Codex reasoning/i]) {
+    for (const label of [/Context window/i, /Temperature/i, /Maximum tool calls/i, /Maximum runtime/i, /Concurrent AI jobs/i, /queued jobs/i, /Maximum AI context/i, /Maximum telemetry/i, /Background after/i, /Tool compatibility/i, /response tokens/i, /Codex reasoning/i]) {
       expect(within(aiCard()).queryByLabelText(label)).not.toBeInTheDocument();
     }
     expect(screen.getByLabelText("Conversation retention (days)")).toHaveValue(30);
@@ -533,6 +534,29 @@ describe("AI settings", () => {
     expect(reasoning).toHaveValue("default");
     fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
     await waitFor(() => expect(savedPayload()?.reasoning_effort).toBe("default"));
+  });
+
+  it("edits the AI response timeout with a seconds or minutes unit", async () => {
+    render(<SettingsPage />);
+    const amount = await screen.findByLabelText("AI response timeout");
+    const unit = screen.getByLabelText("AI response timeout unit");
+    expect(amount).toHaveValue(5);
+    expect(unit).toHaveValue("minutes");
+    fireEvent.change(amount, { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    await waitFor(() => expect(savedPayload()?.response_timeout_seconds).toBe(600));
+  });
+
+  it("shows and limits a timeout saved in seconds", async () => {
+    mockApi({ ...aiConfig, response_timeout_seconds: 90 });
+    render(<SettingsPage />);
+    const amount = await screen.findByLabelText("AI response timeout");
+    expect(amount).toHaveValue(90);
+    expect(screen.getByLabelText("AI response timeout unit")).toHaveValue("seconds");
+    expect(amount).toHaveAttribute("min", "30");
+    expect(amount).toHaveAttribute("max", "3600");
+    fireEvent.change(screen.getByLabelText("AI response timeout unit"), { target: { value: "minutes" } });
+    expect(amount).toHaveAttribute("max", "60");
   });
 
   it("saves reasoning for both models without any removed tuning fields", async () => {

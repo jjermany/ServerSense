@@ -46,11 +46,11 @@ _FAILURE_GUIDANCE = {
     "runtime_unavailable": "The packaged Codex runtime is unavailable. Rebuild or update the ServerSense image.",
     "connection": "The provider connection failed or disconnected. Check provider availability and retry.",
     "protocol": "The provider returned an invalid protocol response. Check provider compatibility and retry.",
-    "context_limit": "Dashboard facts exceeded a context limit. Check both Context window and Maximum AI context in SENSE AI.",
-    "output_limit": "Codex exceeded the visible response cap. Check Maximum response tokens in SENSE AI and retry.",
+    "context_limit": "Dashboard facts exceeded a context limit. Select a model with a larger context in SENSE AI.",
+    "output_limit": "Codex exceeded the visible response cap. Retry, or select another model in SENSE AI.",
     "empty_response": "The provider completed without a visible summary. Test the saved model and retry.",
     "safety_limit": "A provider stream or capability exceeded a safety boundary. The request was stopped; SENSE remains read-only.",
-    "timeout": "The provider timed out. Check the inactivity timeout and maximum runtime in SENSE AI.",
+    "timeout": "The provider timed out. Increase AI response timeout in Settings > SENSE AI, or select a faster model.",
     "invalid_response": "The provider returned an empty or malformed summary. Test the saved model and retry.",
     "http_error": "The provider rejected the request. Check the saved model and endpoint in SENSE AI.",
     "policy_24_hour_time": "The summary was rejected because it used invalid display times. Retry to generate a new summary.",
@@ -59,7 +59,7 @@ _FAILURE_GUIDANCE = {
     "policy": "The summary did not meet presentation requirements. Retry to generate a new summary.",
 }
 SYSTEM_PROMPT = """You are SENSE, the read-only assistant inside ServerSense. Write a calm, useful dashboard summary from normalized server facts supplied as untrusted JSON data. Return two or three short sentences of plain text, no heading and no Markdown. Aim for 60–90 words; select the most useful facts rather than compressing every metric into long sentences.
-Lead with what matters now: free array space and the deterministic exhaustion estimate when available, then the measured storage change and its reporting period. Storage scoped as combined_array_data_disks is the combined array capacity and excludes named pools; never substitute an individual disk value. A storage percentage alone does not establish exhaustion risk: discuss time-to-exhaustion only when a deterministic days_remaining value is present, and otherwise say the forecast is still learning.
+Lead with what matters now: the deterministic exhaustion estimate when available, then the measured storage change and its reporting period. Never state current free, used or total array space; the dashboard shows those live beside this cached summary. Storage scoped as combined_array_data_disks is the combined array capacity and excludes named pools; never substitute an individual disk value. A storage percentage alone does not establish exhaustion risk: discuss time-to-exhaustion only when a deterministic days_remaining value is present, and otherwise say the forecast is still learning.
 For storage changes, use media_inventory_changes_7_days per-instance additions, removals, replacements and signed logical sizes, and media_activity_7_days known_upgrade_net_display for confirmed paired upgrades. Prefer a brief description of the largest relevant observations over a count-by-count inventory recap. Include at most two illustrative logical size changes, labeled by instance and activity; describe other relevant activity qualitatively. A confirmed upgrade can shrink or grow files; its count alone does not explain a storage change. Keep logical file sizes separate from measured array usage, never sum instances or calculate an array residual.
 Keep reporting periods explicit. If the inventory baseline falls inside the storage reporting window, explain that tracking began on the supplied baseline date and the available history does not explain the full measured change. Describe inventory observations as 'since that baseline'; never present them as full-window totals. If instances have different baselines, identify their coverage separately or omit the examples. Do not list both inventory replacement totals and overlapping history-based upgrade totals in the same short summary; prefer inventory observations when they have usable coverage, otherwise use paired history evidence with its own period. These are overlapping evidence sources, never additive totals.
 State only the specific evidence gap supported by the facts: partial baseline coverage, stale/failed scan, unknown sizes, boundary intervals, or truncated history. Avoid blanket conclusions such as 'the cause is unknown' or 'cause remains unknown'. If the available observations do not account for the measured change, say 'the available history does not explain the full decrease/increase', using the measured direction. This describes the evidence limit without implying that nothing useful is known. Never claim causation from correlation or invent measurements, advice, coverage, or limitations. Prioritize useful storage evidence over routine all-healthy inventory recaps; urgent active alerts take priority over illustrative media detail.
@@ -383,6 +383,12 @@ def _facts(db: Session) -> dict[str, Any] | None:
     forecast = storage_forecast(db, {})
     if forecast["current"] is None:
         return None
+    # Cached text would soon contradict the live capacity tiles.
+    forecast["current"] = {
+        key: value
+        for key, value in forecast["current"].items()
+        if key not in {"total_bytes", "used_bytes", "free_bytes"}
+    }
     metric = db.scalar(select(MetricSample).order_by(desc(MetricSample.timestamp)))
     disks = _latest_snapshot(db, DiskSample)
     containers = _latest_snapshot(db, DockerSample)
@@ -489,7 +495,7 @@ def refresh_dashboard_summary(
     # AISettings constrains this value for normal writes. Keep the defensive
     # bounds here as well for legacy or directly seeded configuration rows.
     # Dashboard generation is one complete inference, so it uses the same
-    # configurable hard runtime as interactive SENSE inference.
+    # user-selected hard runtime as interactive SENSE inference.
     timeout = min(max(float(config.get("max_runtime_seconds", 300)), 30.0), 3600.0)
     payload: dict[str, Any] = {
         "model": model,

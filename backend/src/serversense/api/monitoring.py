@@ -32,8 +32,8 @@ from serversense.services.metrics import calculate_network_rates
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
+    current_storage_reading,
     downsampled_storage_samples,
-    latest_storage_sample,
     storage_scope,
 )
 from serversense.services.timezones import time_zone_details
@@ -87,7 +87,8 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def get_storage_forecast(db: Session) -> ForecastResponse:
-    latest, forecasts = current_storage_forecasts(db)
+    _, forecasts = current_storage_forecasts(db)
+    latest = current_storage_reading(db)
     if latest is None:
         raise HTTPException(404, "No storage samples are available")
     valid = [item for item in forecasts if item.days_remaining is not None]
@@ -116,7 +117,7 @@ def refresh_summary(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @router.get("/dashboard", response_model=DashboardResponse)
 def dashboard(db: Session = Depends(get_db)) -> DashboardResponse:
-    storage = latest_storage_sample(db)
+    storage = current_storage_reading(db)
     metrics = list(db.scalars(select(MetricSample).order_by(desc(MetricSample.timestamp)).limit(2)))
     metric = metrics[0] if metrics else None
     network = calculate_network_rates(metrics[1] if len(metrics) > 1 else None, metric)

@@ -6,9 +6,10 @@ from typing import Any
 from sqlalchemy import Integer, cast, desc, func, select
 from sqlalchemy.orm import Session
 
-from serversense.models import StorageSample
+from serversense.models import Setting, StorageSample
 from serversense.services.forecasting import Forecast, calculate_all, refresh_exhaustion
 
+LIVE_STORAGE_KEY = "live_storage"
 FORECAST_WINDOW_DAYS = 90
 FORECAST_CACHE_SIZE = 8
 _forecast_cache: OrderedDict[tuple[Any, ...], tuple[Forecast, ...]] = OrderedDict()
@@ -17,6 +18,36 @@ _forecast_cache_lock = Lock()
 
 def latest_storage_sample(db: Session) -> StorageSample | None:
     return db.scalar(select(StorageSample).order_by(desc(StorageSample.timestamp)).limit(1))
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def current_storage_reading(db: Session) -> StorageSample | None:
+    """Return the freshest capacity for display, separate from hourly history.
+
+    The live reading is used only when it comes from the same measurement source as
+    the newest history sample and is at least as new, so demo, live and older sources
+    never mix. The result may be a detached object that was never persisted.
+    """
+    latest = latest_storage_sample(db)
+    row = db.get(Setting, LIVE_STORAGE_KEY)
+    if latest is None or row is None or row.value.get("source") != latest.source:
+        return latest
+    try:
+        timestamp = _utc(datetime.fromisoformat(str(row.value["timestamp"])))
+        if timestamp < _utc(latest.timestamp):
+            return latest
+        return StorageSample(
+            timestamp=timestamp,
+            total_bytes=int(row.value["total_bytes"]),
+            used_bytes=int(row.value["used_bytes"]),
+            free_bytes=int(row.value["free_bytes"]),
+            source=latest.source,
+        )
+    except (KeyError, TypeError, ValueError):
+        return latest
 
 
 def current_storage_samples(

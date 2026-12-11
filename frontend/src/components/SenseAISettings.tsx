@@ -23,6 +23,12 @@ type Draft = {
 const DISCOVERABLE = new Set(["ollama", "openai_compatible"]);
 const SETTINGS_UPDATED_EVENT = "serversense:ai-settings-updated";
 
+type TimeoutUnit = "seconds" | "minutes";
+const timeoutLimits = { seconds: { min: 30, max: 3600 }, minutes: { min: 1, max: 60 } };
+/** Whole minutes read naturally as minutes; anything else stays in seconds. */
+const timeoutDraft = (seconds: number): { amount: string; unit: TimeoutUnit } =>
+  seconds % 60 === 0 ? { amount: String(seconds / 60), unit: "minutes" } : { amount: String(seconds), unit: "seconds" };
+
 const primaryDraft = (config: AIConfig): Draft => ({
   provider: config.provider || "disabled",
   model: config.model ?? "",
@@ -200,6 +206,7 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
   const [primary, setPrimary] = useState(() => primaryDraft(config));
   const [fallback, setFallback] = useState(() => fallbackDraft(config));
   const [retention, setRetention] = useState(String(config.conversation_retention_days));
+  const [timeout, setResponseTimeout] = useState(() => timeoutDraft(config.response_timeout_seconds ?? 300));
   const [notifyLongJobs, setNotifyLongJobs] = useState(config.notify_long_running_jobs);
   const [browserNotifications, setBrowserNotifications] = useState(config.browser_notifications);
   const [proactiveInsights, setProactiveInsights] = useState(config.proactive_insights);
@@ -227,6 +234,7 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
       fallback_endpoint: fallback.provider === "codex" ? "" : fallback.endpoint.trim(),
       fallback_reasoning_effort: fallbackInfo.reasoning || null,
       conversation_retention_days: Number(retention),
+      response_timeout_seconds: Number(timeout.amount) * (timeout.unit === "minutes" ? 60 : 1),
       notify_long_running_jobs: notifyLongJobs,
       browser_notifications: browserNotifications,
       proactive_insights: proactiveInsights,
@@ -397,6 +405,17 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
               <label htmlFor="ai-retention">Conversation retention (days)</label>
               <input {...nonCredentialInput} id="ai-retention" name="conversation_retention_days" type="number" min="1" max="365" required value={retention} onChange={(event) => setRetention(event.target.value)} />
               <small>Older conversations and their messages are removed automatically.</small>
+            </div>
+            <div className="settings-field">
+              <label htmlFor="ai-response-timeout">AI response timeout</label>
+              <div className="timeout-row">
+                <input {...nonCredentialInput} id="ai-response-timeout" name="response_timeout" type="number" inputMode="numeric" step="1" required min={timeoutLimits[timeout.unit].min} max={timeoutLimits[timeout.unit].max} value={timeout.amount} onChange={(event) => setResponseTimeout((current) => ({ ...current, amount: event.target.value }))} />
+                <select aria-label="AI response timeout unit" value={timeout.unit} onChange={(event) => setResponseTimeout((current) => ({ ...current, unit: event.target.value as TimeoutUnit }))}>
+                  <option value="seconds">Seconds</option>
+                  <option value="minutes">Minutes</option>
+                </select>
+              </div>
+              <small>How long SENSE answers and dashboard summaries may take, from 30 seconds to 60 minutes. Increase it for slow local models.</small>
             </div>
           </div>
           <div className="summary-timing-note">

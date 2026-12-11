@@ -107,7 +107,17 @@ def explain_alerts(db: Session, alerts: Sequence[Alert], config: dict[str, Any])
         response.raise_for_status()
         return response.json()["choices"][0]["message"].get("content")
 
-    content, selected = complete_with_fallback(config, request)
+    # Explanations run inside the monitoring cycle, so a long user-selected
+    # response timeout must not extend how long collection can be delayed.
+    bounded = config | {
+        key: min(float(config.get(key, limit)), limit)
+        for key, limit in (
+            ("timeout_seconds", 120.0),
+            ("fallback_timeout_seconds", 120.0),
+            ("max_runtime_seconds", 300.0),
+        )
+    }
+    content, selected = complete_with_fallback(bounded, request)
     provider, model = str(selected["provider"]), str(selected["model"])
     if not isinstance(content, str):
         raise ValueError("SENSE returned an invalid proactive explanation")

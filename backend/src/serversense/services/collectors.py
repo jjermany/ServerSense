@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from serversense.config import Settings
 from serversense.models import DiskSample, DockerSample, MetricSample, Setting, StorageSample
+from serversense.services.storage import LIVE_STORAGE_KEY
 
 # The Docker SDK transports over requests; its timeouts and connection failures are
 # not DockerException subclasses and must not abort the whole collection cycle.
@@ -66,6 +67,8 @@ class Snapshot:
     containers: list[dict[str, Any]] = field(default_factory=list)
     platform: str = "linux"
     state: dict[str, Any] = field(default_factory=dict)
+    # Latest reading for display; never added to the slower storage history.
+    live_storage: dict[str, Any] | None = None
 
 
 class Collector(ABC):
@@ -242,13 +245,10 @@ class UnraidCollector(LinuxCollector):
             include_state=include_state,
         )
         snapshot.platform = "unraid"
-        sections = (
-            self._unraid_disk_sections()
-            if include_storage or include_disks or include_state
-            else []
-        )
+        sections = self._unraid_disk_sections()
+        snapshot.live_storage = self._unraid_array_storage(sections, warn=include_storage)
         if include_storage:
-            snapshot.storage = self._unraid_array_storage(sections)
+            snapshot.storage = snapshot.live_storage
         if include_disks:
             snapshot.disks = self._unraid_disks(snapshot.timestamp, sections)
         if include_state:
@@ -424,7 +424,9 @@ class UnraidCollector(LinuxCollector):
             )
         return sorted(pools, key=lambda item: str(item["name"]).lower())
 
-    def _unraid_array_storage(self, sections: list[dict[str, str]]) -> dict[str, Any] | None:
+    def _unraid_array_storage(
+        self, sections: list[dict[str, str]], *, warn: bool = True
+    ) -> dict[str, Any] | None:
         data_disks = [
             item
             for item in sections
@@ -432,7 +434,8 @@ class UnraidCollector(LinuxCollector):
         ]
         sizes = [self._number(item.get("fsSize")) * 1024 for item in data_disks]
         if not sizes or any(size <= 0 for size in sizes):
-            logger.warning("Unraid array capacity metadata is incomplete; keeping last sample")
+            if warn:
+                logger.warning("Unraid array capacity metadata is incomplete; keeping last sample")
             return None
         total = sum(sizes)
         free = sum(
@@ -599,6 +602,13 @@ def persist_snapshot(db: Session, snapshot: Snapshot, include_storage: bool = Tr
     db.add(MetricSample(timestamp=snapshot.timestamp, **snapshot.metric))
     if include_storage and snapshot.storage:
         db.add(StorageSample(timestamp=snapshot.timestamp, **snapshot.storage))
+    if snapshot.live_storage:
+        live_value = {"timestamp": snapshot.timestamp.isoformat(), **snapshot.live_storage}
+        live = db.get(Setting, LIVE_STORAGE_KEY)
+        if live:
+            live.value = live_value
+        else:
+            db.add(Setting(key=LIVE_STORAGE_KEY, value=live_value))
     for disk in snapshot.disks:
         db.add(DiskSample(**disk))
     previous_containers: dict[str, DockerSample] = {}

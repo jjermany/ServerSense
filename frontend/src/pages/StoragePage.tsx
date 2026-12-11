@@ -13,6 +13,7 @@ import { formatBytes } from "../api";
 import type { Pool, StoragePoint } from "../types";
 import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
 import {
+  LIVE_REFRESH_INTERVAL_MS,
   SLOW_REFRESH_INTERVAL_MS,
   combineStaleness,
   useLiveQuery,
@@ -59,7 +60,7 @@ export default function StoragePage() {
   );
   const forecastQuery = useLiveQuery<Forecast>(
     "/api/storage/forecast",
-    SLOW_REFRESH_INTERVAL_MS,
+    LIVE_REFRESH_INTERVAL_MS,
   );
   const poolsQuery = useLiveQuery<Pool[]>(
     "/api/storage/pools",
