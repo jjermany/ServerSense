@@ -1,5 +1,5 @@
 import { nonCredentialInput } from "../autofill";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   Bell,
@@ -32,6 +32,8 @@ type Message = {
   source?: "user" | "serversense" | "sense_ai";
   references?: { fallback_reason?: string | null };
   elapsed_seconds?: number | null;
+  // Set on a local-only notice so the saved job card can replace it.
+  job_id?: string;
 };
 type Conversation = { id: number; title: string; updated_at: string; summary?: string };
 type Job = {
@@ -70,6 +72,29 @@ const prompts = [
   "Are all my Docker containers healthy?",
   "What changed on my server today?",
 ];
+const OPEN_CONVERSATION_KEY = "serversense.sense.conversation";
+function storedConversation(): number | undefined {
+  try {
+    const value = Number(window.sessionStorage.getItem(OPEN_CONVERSATION_KEY));
+    return Number.isInteger(value) && value > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function storeConversation(id: number | undefined) {
+  try {
+    if (id === undefined) window.sessionStorage.removeItem(OPEN_CONVERSATION_KEY);
+    else window.sessionStorage.setItem(OPEN_CONVERSATION_KEY, String(id));
+  } catch {
+    // Storage can be unavailable; the page then simply opens without a conversation.
+  }
+}
+function jobActivity(status: string, queuePosition?: number | null): string {
+  if (status === "queued") return `Queued${queuePosition ? ` (#${queuePosition})` : ""}…`;
+  if (status === "gathering_context") return "Gathering relevant telemetry…";
+  if (status === "analyzing") return "SENSE AI is analyzing…";
+  return "SENSE AI is responding…";
+}
 const terminal = new Set(["completed", "failed", "cancelled", "timed_out", "interrupted"]);
 
 function formatElapsed(seconds: number): string {
@@ -119,6 +144,7 @@ export default function SensePage() {
   // Non-terminal job ids seen by background polls, so a job that finishes
   // after a reload or page revisit still loads its answer into the open chat.
   const trackedJobsRef = useRef(new Set<string>());
+  const firstJobsLoadRef = useRef(true);
 
   const reportActionError = useCallback((fallback: string) => (error: unknown) => {
     if (!mountedRef.current) return;
@@ -154,10 +180,29 @@ export default function SensePage() {
     setJobs(jobRows ?? []);
     setNotices(notificationRows?.items ?? []);
     setUnread(notificationRows?.unread ?? 0);
-  }, []);
+    if (firstJobsLoadRef.current) {
+      firstJobsLoadRef.current = false;
+      // Arriving with no remembered conversation: open the one still being answered.
+      const running = (jobRows ?? []).find((job) => !terminal.has(job.status));
+      if (running && storedConversation() === undefined && !requestIdRef.current) {
+        void loadConversation(running.conversation_id).catch(() => undefined);
+      }
+    }
+  }, [loadConversation]);
   const refreshInBackground = useCallback(() => {
     void Promise.all([loadConversations(), loadBackgroundState()]).catch(() => undefined);
   }, [loadBackgroundState, loadConversations]);
+
+  useEffect(() => {
+    // A reload reopens the conversation that was on screen.
+    const stored = storedConversation();
+    if (stored !== undefined) {
+      void loadConversation(stored).catch(() => storeConversation(undefined));
+    }
+  }, [loadConversation]);
+  useEffect(() => {
+    if (conversation !== undefined) storeConversation(conversation);
+  }, [conversation]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -299,6 +344,7 @@ export default function SensePage() {
   };
   const startNewConversation = () => {
     conversationRequestRef.current += 1;
+    storeConversation(undefined);
     setConversation(undefined);
     setMessages([]);
     setShowHistory(false);
@@ -310,6 +356,7 @@ export default function SensePage() {
       await api<void>(`/api/ai/conversations/${item.id}`, { method: "DELETE" });
       if (conversation === item.id) {
         conversationRequestRef.current += 1;
+        storeConversation(undefined);
         setConversation(undefined);
         setMessages([]);
       }
@@ -462,6 +509,7 @@ export default function SensePage() {
                 references: { fallback_reason: data.fallback_reason },
                 source: "sense_ai",
                 elapsed_seconds: data.elapsed_seconds,
+                job_id: data.message_id ? undefined : data.job_id,
               },
             ]);
           }
@@ -507,6 +555,7 @@ export default function SensePage() {
     if (!busy) return;
     stoppedRef.current = true;
     setActionError("");
+    const stoppedJob = requestIdRef.current;
     if (requestIdRef.current) {
       void fetch(`/api/ai/requests/${requestIdRef.current}`, {
         method: "DELETE",
@@ -515,6 +564,7 @@ export default function SensePage() {
       })
         .then((response) => {
           if (!response.ok) throw new Error(`Could not confirm the stop request (${response.status}).`);
+          if (mountedRef.current) void loadBackgroundState().catch(() => undefined);
         })
         .catch(reportActionError("Could not confirm the stop request. The job may still be running."));
     }
@@ -527,7 +577,7 @@ export default function SensePage() {
     setBusy(false);
     setMessages((current) => [
       ...current,
-      { role: "assistant", source: "serversense", content: "Request stopped. The model server may take up to a minute to stop." },
+      { role: "assistant", source: "serversense", content: "Request stopped. The model server may take up to a minute to stop.", job_id: stoppedJob },
     ]);
   };
   const cancelJob = async (job: Job) => {
@@ -652,12 +702,29 @@ export default function SensePage() {
       if (job.user_message_id != null) seenUserMessages.add(job.user_message_id);
     }
   }
+  // Earlier attempts belong to their own conversation, beside the question they answered.
   const retryableJobs = jobs.filter(
     (job) =>
-      (!conversation || job.conversation_id === conversation) &&
+      conversation !== undefined &&
+      job.conversation_id === conversation &&
       newestAttemptIds.has(job.id) &&
       ["failed", "cancelled", "timed_out", "interrupted"].includes(job.status),
   );
+  const shownMessageIds = new Set(messages.map((message) => message.id));
+  const failureAfterMessage = new Map<number, Job>();
+  const trailingFailures: Job[] = [];
+  for (const job of retryableJobs) {
+    if (job.user_message_id != null && shownMessageIds.has(job.user_message_id)) {
+      failureAfterMessage.set(job.user_message_id, job);
+    } else {
+      trailingFailures.push(job);
+    }
+  }
+  const retryableJobIds = new Set(retryableJobs.map((job) => job.id));
+  // After a reload or a lost stream, the running job is drawn exactly like a live one.
+  const followedJob = !busy && conversation !== undefined
+    ? conversationJobs.find((job) => job.conversation_id === conversation)
+    : undefined;
   const activeElapsed = activeStartedAt
     ? Math.max(0, (clock - parseTimestamp(activeStartedAt).getTime()) / 1000)
     : undefined;
@@ -665,6 +732,25 @@ export default function SensePage() {
     job.started_at
       ? Math.max(0, (clock - parseTimestamp(job.started_at).getTime()) / 1000)
       : job.inference_seconds;
+  const shownDraft = busy ? draft : followedJob?.partial_response ?? "";
+  const shownActivity = busy || !followedJob
+    ? activity
+    : jobActivity(followedJob.status, followedJob.queue_position);
+  const shownElapsed = busy ? activeElapsed : followedJob ? jobElapsed(followedJob) ?? undefined : undefined;
+  const panelJob = longRunningJob ?? (followedJob?.backgrounded ? followedJob.id : undefined);
+  const panelNotify = panelJob === longRunningJob || !followedJob
+    ? foregroundNotify
+    : followedJob.notify_on_completion;
+  const failureCard = (job: Job) => (
+    <article className="job-card failed" key={job.id}>
+      <span><Bot /></span>
+      <div>
+        <b>SENSE job {job.status.replaceAll("_", " ")}</b>
+        <small>{job.error}</small>
+        <button disabled={retryingJobs.has(job.id)} onClick={() => void retryJob(job)}><RotateCcw size={12} /> {retryingJobs.has(job.id) ? "Retrying…" : "Retry"}</button>
+      </div>
+    </article>
+  );
 
   return (
     <div className="page sense-page">
@@ -715,27 +801,37 @@ export default function SensePage() {
             <div className="chat-welcome"><span><Sparkles /></span><h2>What would you like to understand?</h2><p>ServerSense answers current factual telemetry directly. SENSE AI handles explanations and deeper analysis using bounded, read-only context.</p><div className="prompt-grid">{prompts.map((prompt) => <button key={prompt} onClick={() => void ask(prompt)}>{prompt}<Send size={14} /></button>)}</div></div>
           ) : (
             <div className="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="SENSE conversation">
-              {messages.map((message, index) => (
-                <article key={message.id ?? index} className={message.role}>
+              {messages.map((message, index) => {
+                // The saved job card carries the same notice once it has loaded.
+                if (message.job_id && retryableJobIds.has(message.job_id)) return null;
+                const failure = message.role === "user" && message.id != null
+                  ? failureAfterMessage.get(message.id)
+                  : undefined;
+                return (
+                <Fragment key={message.id ?? index}>
+                <article className={message.role}>
                   <span>{message.role === "assistant" ? message.source === "serversense" ? <Server /> : <Bot /> : <User />}</span>
                   <div>{message.tools?.map((tool) => <small className="tool" key={tool}>Checked {tool.replace("get_", "").replaceAll("_", " ")}</small>)}{message.references?.fallback_reason && <small className="model">Fallback used: {message.references.fallback_reason}</small>}<ReactMarkdown>{message.content}</ReactMarkdown>{message.role === "assistant" && <small className={`model ${message.source ?? "sense_ai"}`}>{message.source === "serversense" ? "ServerSense · live telemetry" : `SENSE AI · ${message.model ?? "configured model"}${message.elapsed_seconds != null ? ` · Elapsed ${formatElapsed(message.elapsed_seconds)}` : ""}`}</small>}</div>
                 </article>
-              ))}
-              {busy && (
+                {failure && failureCard(failure)}
+                </Fragment>
+                );
+              })}
+              {(busy || followedJob) && (
                 // Streaming tokens are not announced one by one; the finished answer is.
                 <article className="assistant" aria-live="off" aria-busy="true">
                   <span><Bot /></span>
-                  {draft ? (
+                  {shownDraft ? (
                     <div>
-                      <ReactMarkdown>{draft}</ReactMarkdown>
-                      <small className="streaming-label">SENSE AI · Streaming{activeElapsed != null ? ` · Elapsed ${formatElapsed(activeElapsed)}` : ""}</small>
+                      <ReactMarkdown>{shownDraft}</ReactMarkdown>
+                      <small className="streaming-label">SENSE AI · Streaming{shownElapsed != null ? ` · Elapsed ${formatElapsed(shownElapsed)}` : ""}</small>
                     </div>
                   ) : (
-                    <div><div className="thinking"><i /><i /><i /> {activity}</div>{activeElapsed != null && <small className="model">Elapsed {formatElapsed(activeElapsed)}</small>}</div>
+                    <div><div className="thinking"><i /><i /><i /> {shownActivity}</div>{shownElapsed != null && <small className="model">Elapsed {formatElapsed(shownElapsed)}</small>}</div>
                   )}
                 </article>
               )}
-              {longRunningJob && (
+              {panelJob && (
                 <section className="long-running-panel" aria-live="polite">
                   <div className="long-running-status">
                     <div>
@@ -745,8 +841,8 @@ export default function SensePage() {
                     <label>
                       <input {...nonCredentialInput}
                         type="checkbox"
-                        checked={foregroundNotify}
-                        onChange={(event) => void setJobNotification(longRunningJob, event.target.checked)}
+                        checked={panelNotify}
+                        onChange={(event) => void setJobNotification(panelJob, event.target.checked)}
                       />
                       Notify me when complete
                     </label>
@@ -758,7 +854,7 @@ export default function SensePage() {
                   {quickTelemetryError && <small className="quick-telemetry-error">{quickTelemetryError}</small>}
                 </section>
               )}
-              {conversationJobs.filter((job) => job.id !== activeStreamJob && job.id !== longRunningJob).map((job) => (
+              {conversationJobs.filter((job) => job.id !== activeStreamJob && job.id !== longRunningJob && job.id !== followedJob?.id).map((job) => (
                 <article className="job-card" key={job.id}>
                   <span><Clock3 /></span>
                   <div>
@@ -787,19 +883,10 @@ export default function SensePage() {
                   </div>
                 </article>
               ))}
-              {retryableJobs.slice(0, 3).map((job) => (
-                <article className="job-card failed" key={job.id}>
-                  <span><Bot /></span>
-                  <div>
-                    <b>SENSE job {job.status.replaceAll("_", " ")}</b>
-                    <small>{job.error}</small>
-                    <button disabled={retryingJobs.has(job.id)} onClick={() => void retryJob(job)}><RotateCcw size={12} /> {retryingJobs.has(job.id) ? "Retrying…" : "Retry"}</button>
-                  </div>
-                </article>
-              ))}
+              {trailingFailures.slice(0, 3).map(failureCard)}
             </div>
           )}
-          <form {...nonCredentialInput} className="chat-input" onSubmit={submit}><input {...nonCredentialInput} name="message" placeholder="Ask about telemetry or request deeper analysis…" disabled={busy} />{busy ? <button type="button" className="stop" aria-label="Stop response" onClick={stop}><Square /></button> : <button aria-label="Send"><Send /></button>}</form>
+          <form {...nonCredentialInput} className="chat-input" onSubmit={submit}><input {...nonCredentialInput} name="message" placeholder="Ask about telemetry or request deeper analysis…" disabled={busy || followedJob !== undefined} />{busy ? <button type="button" className="stop" aria-label="Stop response" onClick={stop}><Square /></button> : followedJob ? <button type="button" className="stop" aria-label="Stop response" onClick={() => void cancelJob(followedJob)}><Square /></button> : <button aria-label="Send"><Send /></button>}</form>
         </div>
       </div>
     </div>

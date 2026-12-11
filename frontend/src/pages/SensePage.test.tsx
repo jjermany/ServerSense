@@ -7,11 +7,14 @@ vi.mock("../api", () => ({ api: vi.fn() }));
 
 describe("SENSE requests", () => {
   beforeEach(() => {
+    // Call history must not leak between tests.
+    vi.mocked(api).mockClear();
     vi.mocked(api).mockResolvedValue([]);
   });
 
   afterEach(() => {
     cleanup();
+    window.sessionStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -519,12 +522,102 @@ describe("SENSE requests", () => {
     });
 
     render(<SensePage />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Disk review/i }));
-    expect(await screen.findByText(/SENSE AI · analyzing/)).toBeInTheDocument();
+    // The conversation with the running job opens by itself and looks live.
+    expect(await screen.findByText(/SENSE AI is analyzing…/)).toBeInTheDocument();
+    expect(screen.getByText("Review my disks")).toBeInTheDocument();
     completed = true;
     fireEvent(document, new Event("visibilitychange"));
     expect(await screen.findByText("Background answer arrived.")).toBeInTheDocument();
     visibility.mockRestore();
+  });
+
+  it("shows a running job the same way after a reload and can stop it", async () => {
+    window.sessionStorage.setItem("serversense.sense.conversation", "7");
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/conversations/7") {
+        return Promise.resolve({
+          id: 7,
+          messages: [{ id: 70, role: "user", content: "Why is the array filling?", source: "user" }],
+        });
+      }
+      if (path === "/api/ai/jobs") {
+        return Promise.resolve([
+          {
+            id: "reloaded-job",
+            conversation_id: 7,
+            user_message_id: 70,
+            status: "streaming",
+            model: "test-model",
+            partial_response: "Partial answer so far",
+            backgrounded: true,
+            notify_on_completion: false,
+          },
+          {
+            id: "other-failure",
+            conversation_id: 8,
+            user_message_id: 80,
+            status: "failed",
+            model: "test-model",
+            partial_response: "",
+            backgrounded: false,
+            notify_on_completion: false,
+            error: "Old failure from another conversation",
+          },
+        ]);
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+
+    expect(await screen.findByText("Why is the array filling?")).toBeInTheDocument();
+    expect(await screen.findByText("Partial answer so far")).toBeInTheDocument();
+    expect(screen.getByText(/SENSE AI · Streaming/)).toBeInTheDocument();
+    expect(screen.getByText("SENSE AI is still working.")).toBeInTheDocument();
+    expect(screen.queryByText("Old failure from another conversation")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Ask about telemetry or request deeper analysis/)).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith("/api/ai/requests/reloaded-job", { method: "DELETE" }),
+    );
+  });
+
+  it("keeps an earlier failed attempt beside its own question", async () => {
+    window.sessionStorage.setItem("serversense.sense.conversation", "7");
+    vi.mocked(api).mockImplementation((path) => {
+      if (path === "/api/ai/conversations/7") {
+        return Promise.resolve({
+          id: 7,
+          messages: [
+            { id: 70, role: "user", content: "First question", source: "user" },
+            { id: 72, role: "user", content: "Second question", source: "user" },
+            { id: 73, role: "assistant", content: "Second answer", source: "sense_ai" },
+          ],
+        });
+      }
+      if (path === "/api/ai/jobs") {
+        return Promise.resolve([{
+          id: "first-failed",
+          conversation_id: 7,
+          user_message_id: 70,
+          status: "failed",
+          model: "test-model",
+          partial_response: "",
+          backgrounded: false,
+          notify_on_completion: false,
+          error: "First attempt failed",
+        }]);
+      }
+      if (path === "/api/ai/notifications") return Promise.resolve({ unread: 0, items: [] });
+      return Promise.resolve([]);
+    });
+
+    render(<SensePage />);
+
+    const failure = await screen.findByText("First attempt failed");
+    const second = screen.getByText("Second question");
+    expect(failure.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("ignores a slower response for a conversation the user already left", async () => {
