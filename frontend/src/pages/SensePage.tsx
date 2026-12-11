@@ -527,7 +527,7 @@ export default function SensePage() {
     setBusy(false);
     setMessages((current) => [
       ...current,
-      { role: "assistant", source: "serversense", content: "Request stopped." },
+      { role: "assistant", source: "serversense", content: "Request stopped. The model server may take up to a minute to stop." },
     ]);
   };
   const cancelJob = async (job: Job) => {

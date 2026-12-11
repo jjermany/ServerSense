@@ -136,3 +136,21 @@ def test_ai_error_survives_monitoring_and_stays_out_of_the_summary(harness: Harn
 
 def test_ai_error_category_defaults_to_on(authenticated_client: TestClient) -> None:
     assert authenticated_client.get("/api/settings/alerts").json()["notify_ai_errors"] is True
+
+
+async def test_job_stream_sends_keepalives_during_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from collections.abc import AsyncIterator
+
+    from serversense.api import ai as ai_api
+
+    async def quiet() -> AsyncIterator[str]:
+        await asyncio.sleep(0.05)
+        yield "event: message\ndata: {}\n\n"
+
+    monkeypatch.setattr(ai_api, "STREAM_KEEPALIVE_SECONDS", 0.01)
+    events = [item async for item in ai_api._with_keepalive(quiet())]
+    assert events[0] == ": keep-alive\n\n"
+    assert events[-1].startswith("event: message")

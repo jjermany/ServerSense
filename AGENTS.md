@@ -147,4 +147,6 @@ Interactive reasoning uses the unified per-model `reasoning_effort`/`fallback_re
 
 - SENSE completion notifications require the managed 30-second background threshold. Visible answers automatically dismiss their matching unread notifications; browser popups are suppressed while SENSE is visible.
 
+- Send an SSE comment keep-alive on the SENSE job stream during silence so idle connections are not dropped, and tell the user after a cancel that the model server may take up to a minute to stop.
+
 - SENSE suppresses in-app and external completion notifications while the specific job has an authenticated visible-viewer lease. Browser presence renews every five seconds, expires after fifteen seconds, and clears on hide/navigation without changing notification preferences.

@@ -68,7 +68,7 @@ describe("SENSE requests", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
 
-    expect(await screen.findByText("Request stopped.")).toBeInTheDocument();
+    expect(await screen.findByText("Request stopped. The model server may take up to a minute to stop.")).toBeInTheDocument();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/ai/requests/request-123",

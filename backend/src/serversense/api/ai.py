@@ -52,6 +52,30 @@ def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
+STREAM_KEEPALIVE_SECONDS = 15.0
+
+
+async def _with_keepalive(source: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Send an SSE comment during silence so idle connections are not dropped."""
+    pending: asyncio.Future[str] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(anext(source))
+            done, _ = await asyncio.wait({pending}, timeout=STREAM_KEEPALIVE_SECONDS)
+            if not done:
+                yield ": keep-alive\n\n"
+                continue
+            task, pending = pending, None
+            try:
+                yield task.result()
+            except StopAsyncIteration:
+                return
+    finally:
+        if pending is not None:
+            pending.cancel()
+
+
 def _aware(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
@@ -415,7 +439,7 @@ async def stream_chat(
             await asyncio.sleep(0.25)
 
     return StreamingResponse(
-        job_stream(),
+        _with_keepalive(job_stream()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

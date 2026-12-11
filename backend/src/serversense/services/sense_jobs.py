@@ -801,7 +801,7 @@ async def _run_job(job_id: str) -> None:
                 reason = (
                     "This SENSE AI analysis was interrupted because ServerSense stopped or restarted."
                     if status == "interrupted"
-                    else "Analysis cancelled. The partial response has been preserved."
+                    else "Analysis cancelled. The model server may take up to a minute to stop. The partial response has been preserved."
                 )
                 notice = _persist_partial_terminal(
                     db, job, status, reason, notify=status == "interrupted"
