@@ -485,6 +485,7 @@ ALERT_DEFAULTS: dict[str, Any] = {
     "notify_disk_temperature": True,
     "notify_container_stopped": True,
     "notify_sense_jobs": True,
+    "notify_ai_errors": True,
     "webhook_enabled": False,
     "discord_enabled": False,
     "pushover_enabled": False,

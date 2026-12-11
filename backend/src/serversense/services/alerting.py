@@ -9,6 +9,8 @@ from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import current_storage_forecasts
 
 CONTAINER_STOPPED_GRACE_PERIOD = timedelta(minutes=10)
+AI_ERROR_ALERT_TYPE = "ai_error"
+_AI_ERROR_FINGERPRINT = "ai-error-dashboard-summary"
 RUNNING_CONTAINER_STATES = {"running", "created"}
 
 
@@ -103,6 +105,23 @@ def _resolve(db: Session, fingerprint: str, now: datetime) -> None:
     ):
         alert.active = False
         alert.resolved_at = now
+
+
+def raise_ai_error(db: Session, message: str, data: dict[str, Any]) -> Alert | None:
+    """Record a failed dashboard summary; return an alert only for a new failure streak."""
+    return _upsert(
+        db,
+        AI_ERROR_ALERT_TYPE,
+        "warning",
+        "AI dashboard summary failed",
+        message,
+        _AI_ERROR_FINGERPRINT,
+        data,
+    )
+
+
+def resolve_ai_error(db: Session) -> None:
+    _resolve(db, _AI_ERROR_FINGERPRINT, datetime.now(UTC))
 
 
 def evaluate_alerts(

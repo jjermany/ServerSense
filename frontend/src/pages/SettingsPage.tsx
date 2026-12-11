@@ -34,6 +34,7 @@ type AlertConfig = {
   notify_disk_temperature: boolean;
   notify_container_stopped: boolean;
   notify_sense_jobs: boolean;
+  notify_ai_errors: boolean;
   webhook_enabled: boolean;
   webhook_configured: boolean;
   discord_enabled: boolean;
@@ -84,6 +85,7 @@ const alertProviderValues = (alerts: AlertConfig) => ({
   notify_disk_temperature: alerts.notify_disk_temperature,
   notify_container_stopped: alerts.notify_container_stopped,
   notify_sense_jobs: alerts.notify_sense_jobs,
+  notify_ai_errors: alerts.notify_ai_errors,
   webhook_enabled: alerts.webhook_enabled,
   discord_enabled: alerts.discord_enabled,
   pushover_enabled: alerts.pushover_enabled,
@@ -247,6 +249,7 @@ export default function SettingsPage() {
             notify_container_stopped:
               form.get("notify_container_stopped") === "on",
             notify_sense_jobs: form.get("notify_sense_jobs") === "on",
+            notify_ai_errors: form.get("notify_ai_errors") === "on",
             webhook_enabled: alerts.webhook_enabled,
           }),
         });
@@ -522,6 +525,14 @@ export default function SettingsPage() {
                       defaultChecked={alerts.notify_sense_jobs}
                     />
                     <span>Long-running SENSE job results</span>
+                  </label>
+                  <label className="check">
+                    <input {...nonCredentialInput}
+                      name="notify_ai_errors"
+                      type="checkbox"
+                      defaultChecked={alerts.notify_ai_errors}
+                    />
+                    <span>AI errors</span>
                   </label>
                 </div>
               </div>

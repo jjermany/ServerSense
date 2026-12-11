@@ -86,7 +86,7 @@ Last updated: 2026-10-21
 - [x] conversation summaries, structured references, model/provider message provenance, rename, search, configurable retention, and cascade deletion
 - [x] separate background and hard-runtime settings, total context/telemetry budgets, retention/tool compatibility, timing diagnostics, UTC-safe live/persisted per-message elapsed time, and Ask SENSE job UI
 - [x] partial-response preservation for timeout/cancel/failure/interruption, explicit provider-inactivity/connection versus overall-runtime error details, plus deduplicated global/per-job long-running notifications, dismissible in-app notices, and category-controlled delivery of 200-character plain-text result summaries through configured notification providers
-- [x] compact dashboard summary prompt (about 2,000 tokens) and model-server HTTP status/reason shown for failed summaries
+- [x] thorough compact dashboard summary prompt (at most 12,000 fact characters), AI error alerts with a default-on notification category, and model-server HTTP status/reason shown for failed summaries
 - [x] cached dashboard summaries yield to interactive SENSE work and persist safe failure categories with a 15-minute-to-6-hour exponential retry cooldown
 - [x] 5 MB application-log rotation with five retained backups and per-device rate limiting for unchanged SMART-unavailable warnings
 - [x] deterministic conversion of unambiguous bare 24-hour clock values in cached dashboard summaries before final presentation-policy validation
@@ -128,7 +128,7 @@ Last updated: 2026-10-21
 ### SENSE investigation and input autofill
 
 - [x] Mobile and touch form text uses 16px to prevent focus zoom while preserving pinch-to-zoom.
-- [x] Dashboard summaries receive seven-day inventory changes, per-instance size totals and coverage/failure status with at most two sent to the model as examples; paired upgrade summaries expose known net sizes and missing-size counts separately from array usage.
+- [x] Dashboard summaries receive seven-day inventory changes, per-instance size totals and coverage/failure status with ten bounded examples; paired upgrade summaries expose known net sizes and missing-size counts separately from array usage.
 - [x] Dashboard summary guidance favors concise observations, explicit baseline/reporting-period coverage, and specific evidence limits; avoids overlapping replacement/upgrade recaps and blanket unknown-cause conclusions.
 
 Ordinary SENSE prompts and configuration inputs opt out of credential autofill using browser and password-manager hints; authentication and MFA inputs retain their normal autofill semantics. Quality-upgrade title follow-ups must fetch fresh paired evidence, inherit the most recent requested period, and prefer an explicit current period. Broad snapshots carry up to 100 confirmed movie/episode identities from the same history records as their counts, with truncation labeled.

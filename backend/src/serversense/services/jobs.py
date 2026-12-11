@@ -11,6 +11,7 @@ from serversense.models import (
     AIJob,
     AIMessage,
     AIToolCall,
+    Alert,
     DiskSample,
     DockerSample,
     Event,
@@ -25,11 +26,12 @@ from serversense.models import (
 )
 from serversense.services.activity import active_viewers
 from serversense.services.ai_config import read_ai_config
-from serversense.services.alerting import evaluate_alerts
+from serversense.services.alerting import evaluate_alerts, raise_ai_error, resolve_ai_error
 from serversense.services.collectors import build_collector, persist_snapshot
 from serversense.services.dashboard_insights import (
     DASHBOARD_FAILURE_EVENT,
     REFRESH_STATE_KEY,
+    failure_guidance,
     record_dashboard_summary_failure,
     refresh_dashboard_summary,
     set_dashboard_refresh_state,
@@ -256,26 +258,41 @@ def dashboard_summary_cycle() -> bool:
         config = read_ai_config(db, include_secret=True)
         state = db.get(Setting, REFRESH_STATE_KEY)
         force = state is not None and state.value.get("state") == "queued"
+        enabled = (
+            bool(config.get("dashboard_summaries"))
+            and config.get("provider") != "disabled"
+            and bool(config.get("model"))
+        )
+        created: Alert | None = None
         try:
-            refresh_dashboard_summary(db, config, force=force)
+            summary = refresh_dashboard_summary(db, config, force=force)
+            if summary is not None or not enabled:
+                resolve_ai_error(db)
+                db.commit()
         except Exception as exc:
             db.rollback()
             try:
                 failure = record_dashboard_summary_failure(db, config, exc)
                 set_dashboard_refresh_state(db, "failed")
+                created = raise_ai_error(
+                    db, failure_guidance(failure.data), {"reason": failure.data["reason"]}
+                )
                 db.commit()
                 logger.warning("Cached SENSE dashboard summary failed: %s", failure.data["reason"])
             except Exception:
                 db.rollback()
+                created = None
                 logger.warning("Could not persist dashboard summary failure state")
+        if created is not None:
+            try:
+                failures = dispatch_notifications(db, [created])
+                if failures:
+                    logger.warning("AI error notification delivery failed")
+            except Exception as exc:
+                db.rollback()
+                logger.warning("AI error notification failed: %s", type(exc).__name__)
         state = db.get(Setting, REFRESH_STATE_KEY)
-        return (
-            state is not None
-            and state.value.get("state") == "queued"
-            and bool(config.get("dashboard_summaries"))
-            and config.get("provider") != "disabled"
-            and bool(config.get("model"))
-        )
+        return state is not None and state.value.get("state") == "queued" and enabled
 
 
 async def dashboard_summary_loop() -> None:

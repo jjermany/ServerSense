@@ -188,11 +188,12 @@ def test_model_prompt_stays_small_and_keeps_essential_facts(size: int) -> None:
     text = insights._model_facts(_busy_facts(size))
     facts = json.loads(text)
     assert len(text) <= insights.MAX_MODEL_FACT_CHARS
-    assert len(facts["alerts"]) == 3
+    assert len(facts["alerts"]) == 5
     assert facts["array"]["measured_change_7_days"] == "-5.0 GB"
-    assert [item["window_days"] for item in facts["array"]["forecasts"]] == [7, 30]
-    # About three characters per token: roughly 2,000 tokens in all.
-    assert len(insights.SYSTEM_PROMPT) + len(text) < 6_600
+    assert [item["window_days"] for item in facts["array"]["forecasts"]] == [7, 30, 90]
+    # Ollama's smallest context step must fit the prompt plus the 1,024-token answer.
+    prompt_tokens = (len(insights.SYSTEM_PROMPT) + len(text) + 200) // 3
+    assert prompt_tokens + 1_024 + 64 < 8_192
 
 
 def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
@@ -202,7 +203,8 @@ def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
     assert instance["tracking_since"].startswith("December 30")
     assert instance["unknown_sizes"] == 3
     assert instance["changes"]["removed"] == "900 (-1.2 TB)"
-    assert [item["title"] for item in inventory["largest_changes"]] == ["Title 9", "Title 8"]
+    assert [item["title"] for item in inventory["largest_changes"]][:2] == ["Title 9", "Title 8"]
+    assert len(inventory["largest_changes"]) == 9
 
 
 def test_successful_response_body_is_still_returned(
@@ -211,3 +213,26 @@ def test_successful_response_body_is_still_returned(
     url, reply = failing_server
     reply.update(status=200, body=b'{"ok": true}')
     assert http_requests.post(url, json={}).json() == {"ok": True}
+
+
+def test_model_prompt_is_thorough_for_a_typical_server() -> None:
+    facts = _busy_facts(1)
+    for alert in facts["active_alerts"]:
+        alert.update(title="Disk hot", message="Disk is hot.")
+    for row in facts["containers"]:
+        row.update(name="plex", status="running", health="healthy")
+    facts["containers"][0]["status"] = "exited"
+    for item in facts["upcoming_media_24_hours"]["items"]:
+        item["title"] = "A film"
+    compact = json.loads(insights._model_facts(facts))
+    assert "shortened" not in compact and "omitted" not in compact
+    assert len(compact["disks"]["readings"]) == 32
+    assert compact["containers"]["not_running"] == ["plex: exited"]
+    assert len(compact["upcoming_24_hours"]["next"]) == 30
+    assert len(compact["media_history_7_days"]["upgrade_examples"]) == 10
+
+
+def test_oversized_facts_are_shortened_before_sections_are_dropped() -> None:
+    compact = json.loads(insights._model_facts(_busy_facts(20)))
+    assert compact["shortened"] is True
+    assert "media_inventory_7_days" in compact

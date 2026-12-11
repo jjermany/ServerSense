@@ -221,6 +221,7 @@ NOTIFICATION_PREFERENCES = {
     "disk_temperature": "notify_disk_temperature",
     "container_stopped": "notify_container_stopped",
     "sense_job": "notify_sense_jobs",
+    "ai_error": "notify_ai_errors",
 }
 
 
