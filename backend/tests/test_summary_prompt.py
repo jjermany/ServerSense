@@ -1,7 +1,7 @@
 import json
 import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
@@ -14,6 +14,7 @@ from serversense.db import Base
 from serversense.models import StorageSample
 from serversense.services import dashboard_insights as insights
 from serversense.services import http_requests
+from serversense.services.forecasting import summarize_cleanups
 
 CONFIG = {
     "provider": "ollama",
@@ -189,7 +190,7 @@ def test_model_prompt_stays_small_and_keeps_essential_facts(size: int) -> None:
     facts = json.loads(text)
     assert len(text) <= insights.MAX_MODEL_FACT_CHARS
     assert len(facts["alerts"]) == 5
-    assert facts["array"]["measured_change_7_days"] == "-5.0 GB"
+    assert facts["array"]["measured_change_7_days"] == "-5 GB"
     assert [item["window_days"] for item in facts["array"]["forecasts"]] == [7, 30, 90]
     # Ollama's smallest context step must fit the prompt plus the 1,024-token answer.
     prompt_tokens = (len(insights.SYSTEM_PROMPT) + len(text) + 200) // 3
@@ -205,6 +206,62 @@ def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
     assert instance["changes"]["removed"] == "900 (-1.2 TB)"
     assert [item["title"] for item in inventory["largest_changes"]][:2] == ["Title 9", "Title 8"]
     assert len(inventory["largest_changes"]) == 9
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("+231.0 GB", "+231 GB"),
+        ("-1.3 TB", "-1,300 GB"),
+        ("13.6 TB", "14 TB"),
+        ("grew 271.9 gigabytes", "grew 272 gigabytes"),
+        ("99.7% used", "99% used"),
+        ("v1.2.3 at 10:00 AM", "v1.2.3 at 10:00 AM"),
+    ],
+)
+def test_summary_amounts_are_whole_numbers(text: str, expected: str) -> None:
+    assert insights._whole_numbers(text) == expected
+
+
+def test_cleanup_is_explained_without_changing_the_forecast(db: Session) -> None:
+    db.query(StorageSample).delete()
+    gb, start = 10**9, datetime.now(UTC) - timedelta(days=6)
+    for hour in range(145):
+        # 10 GB an hour, with 1.2 TB deleted over two consecutive samples.
+        used = 20_000 * gb + hour * 10 * gb
+        used -= 600 * gb * ((hour >= 72) + (hour >= 73))
+        db.add(
+            StorageSample(
+                timestamp=start + timedelta(hours=hour),
+                total_bytes=40_000 * gb,
+                used_bytes=used,
+                free_bytes=40_000 * gb - used,
+                source="unraid_array",
+            )
+        )
+    db.commit()
+    facts = insights._facts(db)
+    assert facts is not None
+    array = json.loads(insights._model_facts(facts))["array"]
+    assert array["measured_change_7_days"] == "+240 GB"
+    assert array["cleanup"].startswith("1 cleanup freed about 1,200 GB in the past 7 days")
+    assert array["cleanup"].endswith("change without cleanups: +1,400 GB")
+    assert array["forecasts"][0]["change_per_day_excluding_cleanups"] == "+240 GB"
+
+
+def test_transient_reading_is_not_called_a_cleanup() -> None:
+    now = datetime.now(UTC)
+    samples = [
+        StorageSample(
+            timestamp=now + timedelta(hours=hour),
+            total_bytes=1_000_000,
+            used_bytes=100_000 if hour == 5 else 500_000 + hour,
+            free_bytes=1,
+            source="unraid_array",
+        )
+        for hour in range(10)
+    ]
+    assert summarize_cleanups(samples) is None
 
 
 def test_successful_response_body_is_still_returned(

@@ -102,5 +102,56 @@ def refresh_exhaustion(forecast: Forecast) -> Forecast:
     return replace(forecast, exhaustion_date=_exhaustion_from_now(forecast.days_remaining))
 
 
+@dataclass(frozen=True)
+class CleanupSummary:
+    count: int
+    freed_bytes: int
+    growth_without_cleanups: int
+    latest_at: datetime
+
+
+def summarize_cleanups(samples: list[StorageSample]) -> CleanupSummary | None:
+    """Describe large deletions for explanation only; forecasts never use this.
+
+    Consecutive decreases count as one cleanup, so a deletion that spans several
+    samples is still found.
+    """
+    if len(samples) < 3:
+        return None
+    ordered = sorted(samples, key=lambda x: x.timestamp)
+    changes = [
+        current.used_bytes - previous.used_bytes
+        for previous, current in zip(ordered, ordered[1:], strict=False)
+    ]
+    typical_change = median(abs(change) for change in changes)
+    freed = count = 0
+    latest_at = ordered[0].timestamp
+    start = 0
+    while start < len(changes):
+        if changes[start] >= 0:
+            start += 1
+            continue
+        end = start
+        while end < len(changes) and changes[end] < 0:
+            end += 1
+        drop = -sum(changes[start:end])
+        # A matching jump on either side is a transient reading, and a capacity
+        # change means a disk was added or removed.
+        neighbors = changes[max(0, start - 1) : start] + changes[end : end + 1]
+        if (
+            drop > max(ordered[end].total_bytes * 0.0025, typical_change * 8)
+            and all(change < drop * 0.8 for change in neighbors)
+            and len({sample.total_bytes for sample in ordered[start : end + 1]}) == 1
+        ):
+            freed += drop
+            count += 1
+            latest_at = ordered[end].timestamp
+        start = end
+    if not count:
+        return None
+    net = ordered[-1].used_bytes - ordered[0].used_bytes
+    return CleanupSummary(count, freed, net + freed, latest_at)
+
+
 def calculate_all(samples: list[StorageSample]) -> list[Forecast]:
     return [calculate_forecast(samples, days) for days in (7, 30, 90)]
