@@ -70,6 +70,16 @@ jobs:
         working-directory: frontend
         run: npm run test:e2e
 
+      # Traces also exist when the first attempt failed but the retry passed.
+      - name: Save browser test failure details
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-failures
+          path: frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   docker:
     name: Build and publish
     runs-on: ubuntu-latest

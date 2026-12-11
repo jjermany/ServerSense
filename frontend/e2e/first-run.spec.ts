@@ -25,8 +25,7 @@ function authenticatorCode(secret: string, offset = 0): string {
 test("fresh installation completes every setup stage and serves the application", async ({
   page,
   request,
-}, testInfo) => {
-  test.setTimeout(60_000);
+}) => {
   const browserErrors: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") browserErrors.push(`${message.text()} (${message.location().url})`);
@@ -77,30 +76,33 @@ test("fresh installation completes every setup stage and serves the application"
     ).toBeVisible();
   }
   await expect(page.getByRole("heading", { name: "General & monitoring" })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("settings-general-desktop.png") });
   await page.getByRole("link", { name: "Notifications", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Notification delivery" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Media integrations" })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("settings-notifications-desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("link", { name: "Integrations", exact: true }).click();
   await expect(page.getByRole("link", { name: "Integrations", exact: true })).toHaveAttribute("aria-current", "location");
   await expect(page.getByRole("heading", { name: "Media integrations" })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("settings-integrations-mobile.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.setViewportSize({ width: 1365, height: 1000 });
   await page.getByRole("link", { name: /SENSE AI/ }).click();
   await expect(
     page.getByLabel(/Explain new alerts with SENSE/),
   ).not.toBeChecked();
+  // The panel polls this account every few seconds, so the mock must remember a pending
+  // sign-in; otherwise a slow run loses the code before the test reads it.
+  const pendingLogin = { state: "pending", verification_url: "https://auth.openai.com/codex/device", user_code: "TEST-1234" };
+  let login: typeof pendingLogin | null = null;
   await page.route("**/api/settings/ai/codex/**", async (route) => {
     const method = route.request().method();
+    if (method === "POST") login = pendingLogin;
+    if (method === "DELETE") login = null;
     const body = route.request().url().endsWith("/models")
       ? { models: [{ id: "gpt-5.4" }, { id: "gpt-5.3-codex" }] }
       : method === "POST"
-      ? { state: "pending", verification_url: "https://auth.openai.com/codex/device", user_code: "TEST-1234" }
+      ? pendingLogin
       : method === "DELETE" ? { ok: true }
-      : { signed_in: false, plan: null, login: null, limits: [], measured_at: "2030-01-01T00:00:00Z" };
+      : { signed_in: false, plan: null, login, limits: [], measured_at: "2030-01-01T00:00:00Z" };
     await route.fulfill({ json: body });
   });
   // Provider model details and discovery are mocked so this UI test never reaches a live model server.
@@ -126,7 +128,6 @@ test("fresh installation completes every setup stage and serves the application"
   await expect(page.locator('input[name="endpoint"][type="url"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Sign in with ChatGPT" }).click();
   await expect(page.getByText("TEST-1234", { exact: true })).toBeVisible();
-  await page.locator(".codex-settings").screenshot({ path: testInfo.outputPath("codex-device-login.png") });
   await page.getByRole("button", { name: "Cancel sign-in" }).click();
   await expect(page.getByText("TEST-1234", { exact: true })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Model", exact: true }).selectOption("gpt-5.4");
@@ -150,7 +151,6 @@ test("fresh installation completes every setup stage and serves the application"
   await expect(page.locator('select[name="fallback_provider"]')).toHaveValue("ollama");
   await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveValue("high");
   await expect(page.getByLabel("Fallback model", { exact: true })).toHaveValue("llama-backup");
-  await page.locator(".settings-form-section").filter({ has: page.getByRole("heading", { name: "Fallback model" }) }).screenshot({ path: testInfo.outputPath("fallback-settings.png") });
   // Keep provider calls mocked throughout this UI test; it does not sign in to a live account.
   await page.getByRole("link", { name: "Storage", exact: true }).click();
   await expect(
@@ -180,7 +180,6 @@ test("fresh installation completes every setup stage and serves the application"
   await page.setViewportSize({ width: 1365, height: 1000 });
   await page.goto("/settings#security");
   await expect(page.getByText("Authenticator MFA:")).toContainText("Off");
-  await page.locator(".security-card").screenshot({ path: testInfo.outputPath("mfa-off-desktop.png") });
   await page
     .getByLabel("Current password", { exact: true })
     .fill("e2e-verification-password");
@@ -193,12 +192,6 @@ test("fresh installation completes every setup stage and serves the application"
     )
     .toBeGreaterThan(0);
   const secret = await page.getByLabel("Manual setup key").inputValue();
-  const securityCard = page
-    .locator(".settings-card")
-    .filter({ has: page.getByRole("heading", { name: "Account security" }) });
-  await securityCard.screenshot({
-    path: testInfo.outputPath("mfa-setup-desktop.png"),
-  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("link", { name: "Security", exact: true }).click();
   await expect
@@ -214,7 +207,6 @@ test("fresh installation completes every setup stage and serves the application"
       );
     })
     .toBe(true);
-  await page.screenshot({ path: testInfo.outputPath("mfa-setup-mobile.png") });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -226,7 +218,6 @@ test("fresh installation completes every setup stage and serves the application"
   await page.getByRole("button", { name: "Verify and enable MFA" }).click();
   const recoverySection = page.getByRole("region", { name: "Recovery codes" });
   await expect(recoverySection).toBeVisible();
-  await recoverySection.screenshot({ path: testInfo.outputPath("mfa-recovery-mobile.png") });
   const recoveryCodes = await recoverySection.locator("code").allTextContents();
   expect(recoveryCodes).toHaveLength(10);
   const downloadPromise = page.waitForEvent("download");
@@ -252,7 +243,6 @@ test("fresh installation completes every setup stage and serves the application"
   await expect(
     page.getByRole("heading", { name: "Verify your sign-in" }),
   ).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("mfa-login.png") });
   await page
     .getByLabel("Authenticator or recovery code")
     .fill(authenticatorCode(secret, 1));
