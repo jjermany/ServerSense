@@ -151,7 +151,10 @@ test("fresh installation completes every setup stage and serves the application"
   await expect(page.locator('select[name="fallback_provider"]')).toHaveValue("ollama");
   await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveValue("high");
   await expect(page.getByLabel("Fallback model", { exact: true })).toHaveValue("llama-backup");
-  // Keep provider calls mocked throughout this UI test; it does not sign in to a live account.
+  // With a model configured every SENSE question goes to it; this UI test never signs in
+  // to a live account, so switch back to built-in mode to check the no-model answers.
+  await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("disabled");
+  await saveAISettings();
   await page.getByRole("link", { name: "Storage", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Storage pools" }),
