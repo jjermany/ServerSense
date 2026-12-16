@@ -6,6 +6,7 @@ import {
   Bot,
   CheckCircle2,
   Database,
+  Folder,
   Download,
   LoaderCircle,
   Plus,
@@ -69,8 +70,16 @@ type LibraryConfig = {
   roots: LibraryRoot[];
   scan_status: string;
   scan_captured_at?: string | null;
-  trailer_count?: number | null;
-  trailer_display?: string | null;
+  title_count?: number | null;
+  file_count?: number | null;
+  library_display?: string | null;
+};
+type DirectoryListing = {
+  path: string | null;
+  parent: string | null;
+  selectable: boolean;
+  directories: Array<{ name: string; path: string }>;
+  truncated: boolean;
 };
 type IntegrationsConfig = {
   available_providers: Array<{
@@ -164,6 +173,10 @@ export default function SettingsPage() {
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
   const [libraries, setLibraries] = useState<LibraryConfig>();
   const [libraryDraft, setLibraryDraft] = useState<LibraryRoot[]>([]);
+  const [pickerIndex, setPickerIndex] = useState<number | null>(null);
+  const [picker, setPicker] = useState<DirectoryListing>();
+  const [pickerError, setPickerError] = useState("");
+  const [pickerLoading, setPickerLoading] = useState(false);
   const { actions, runAction } = useActionStatus();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
@@ -345,6 +358,20 @@ export default function SettingsPage() {
   };
   const refreshIntegrations = async () => {
     setIntegrations(await api<IntegrationsConfig>("/api/integrations"));
+  };
+  const openLibraryPicker = async (index: number, path?: string) => {
+    setPickerIndex(index);
+    setPickerError("");
+    setPickerLoading(true);
+    try {
+      const query = path ? `?path=${encodeURIComponent(path)}` : "";
+      setPicker(await api<DirectoryListing>(`/api/settings/media-libraries/directories${query}`));
+    } catch (error) {
+      setPicker(undefined);
+      setPickerError(error instanceof Error ? error.message : "Folders could not be listed.");
+    } finally {
+      setPickerLoading(false);
+    }
   };
   const saveMediaLibraries = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1043,17 +1070,16 @@ export default function SettingsPage() {
                 <div>
                   <h2>Library folders</h2>
                   <p>
-                    Mount each movie or TV share read-only, then enter the container path.
-                    ServerSense measures trailer files named with -trailer, trailer video files,
-                    and files in a trailers folder. Paths stay on the server.
+                    Choose each movie or TV library folder. ServerSense measures the files
+                    and subfolders inside each title folder. Paths stay on the server.
                   </p>
                 </div>
               </div>
               <p className="muted">
                 {libraries.scan_captured_at
-                  ? `${libraries.trailer_count ?? 0} trailers · ${libraries.trailer_display ?? "size unavailable"} · Last complete scan ${formatDateTime(libraries.scan_captured_at, timeZone)}.`
+                  ? `${libraries.title_count ?? 0} ${(libraries.title_count ?? 0) === 1 ? "title" : "titles"} · ${libraries.file_count ?? 0} ${(libraries.file_count ?? 0) === 1 ? "file" : "files"} · ${libraries.library_display ?? "size unavailable"} · Last complete scan ${formatDateTime(libraries.scan_captured_at, timeZone)}.`
                   : libraries.roots.length
-                    ? "Waiting for the first complete trailer scan."
+                    ? "Waiting for the first complete library scan."
                     : "No library folders are configured."}
                 {libraries.scan_status === "collection_failed" &&
                   " Latest scan failed; the previous snapshot is preserved. Scanning retries automatically."}
@@ -1109,11 +1135,78 @@ export default function SettingsPage() {
                             ),
                           )
                         }
+                        onClick={() => void openLibraryPicker(index, root.path || undefined)}
                         placeholder="/media/movies"
                         required
                       />
                     </label>
                   </div>
+                  {pickerIndex === index && (
+                    <div className="library-picker" role="dialog" aria-label="Choose library folder">
+                      <div className="library-picker-bar">
+                        <span>
+                          <strong>Choose library folder</strong>
+                          <b>{picker?.path ?? "Available folders"}</b>
+                        </span>
+                        <button
+                          className="secondary"
+                          type="button"
+                          onClick={() => {
+                            setPickerIndex(null);
+                            setPicker(undefined);
+                            setPickerError("");
+                          }}
+                        >
+                          Close
+                        </button>
+                      </div>
+                      {pickerLoading && <p className="muted">Loading folders…</p>}
+                      {pickerError && <p className="form-error" role="alert">{pickerError}</p>}
+                      {picker?.parent && (
+                        <button
+                          className="secondary"
+                          type="button"
+                          onClick={() => void openLibraryPicker(index, picker.parent ?? undefined)}
+                        >
+                          Up one folder
+                        </button>
+                      )}
+                      <div className="library-picker-list">
+                        {(picker?.directories ?? []).map((directory) => (
+                          <button
+                            className="secondary"
+                            type="button"
+                            key={directory.path}
+                            onClick={() => void openLibraryPicker(index, directory.path)}
+                          >
+                            <Folder size={16} /> {directory.name}
+                          </button>
+                        ))}
+                      </div>
+                      {picker?.truncated && (
+                        <p className="muted">Only the first folders in this directory are listed.</p>
+                      )}
+                      {picker?.selectable && picker.path && (
+                        <button
+                          className="primary"
+                          type="button"
+                          onClick={() => {
+                            const chosen = picker.path;
+                            if (!chosen) return;
+                            setLibraryDraft((current) =>
+                              current.map((item, itemIndex) =>
+                                itemIndex === index ? { ...item, path: chosen } : item,
+                              ),
+                            );
+                            setPickerIndex(null);
+                            setPicker(undefined);
+                          }}
+                        >
+                          Use this folder
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="form-actions">
                     <button
                       className="secondary danger"

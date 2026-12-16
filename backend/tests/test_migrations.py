@@ -78,8 +78,14 @@ def test_media_trailer_migration_starts_without_a_baseline(tmp_path: Path, exist
         assert connection.execute("SELECT count(*) FROM integrations").fetchone()[0] == int(
             existing
         )
-        assert connection.execute("SELECT count(*) FROM media_trailer_snapshots").fetchone()[0] == 0
-        assert connection.execute("SELECT count(*) FROM media_trailer_changes").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM media_library_snapshots").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM media_library_changes").fetchone()[0] == 0
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "media_trailer_snapshots" not in tables
+        assert "media_trailer_changes" not in tables
 
 
 @pytest.mark.parametrize("existing", [False, True])

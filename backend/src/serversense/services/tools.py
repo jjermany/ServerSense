@@ -19,7 +19,7 @@ from serversense.models import (
     MetricSample,
     Setting,
 )
-from serversense.services.media_trailers import trailer_changes
+from serversense.services.media_libraries import library_contents
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.permissions import ActionRequest, ActionRisk, policy
 from serversense.services.snapshots import latest_inventory
@@ -1150,21 +1150,34 @@ def media_inventory_changes(db: Session, args: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def media_trailer_changes(db: Session, args: dict[str, Any]) -> dict[str, Any]:
-    result = trailer_changes(db, args)
+def _display_bytes(value: object) -> str | None:
+    return _signed_bytes_display(int(value)).lstrip("+") if isinstance(value, int) else None
+
+
+def media_library_contents(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    result = library_contents(db, args)
     current = result.get("current_bytes")
     net = result.get("known_logical_net_bytes")
-    result["current_display"] = (
-        _signed_bytes_display(int(current)).lstrip("+") if isinstance(current, int) else None
-    )
+    result["current_display"] = _display_bytes(current)
     result["known_logical_net_display"] = (
         _signed_bytes_display(int(net)) if isinstance(net, int) else None
     )
     for library in result.get("libraries", []):
-        size = library.get("current_bytes")
-        library["current_display"] = (
-            _signed_bytes_display(int(size)).lstrip("+") if isinstance(size, int) else None
-        )
+        library["current_display"] = _display_bytes(library.get("current_bytes"))
+        for category in library.get("categories", {}).values():
+            if isinstance(category, dict):
+                category["display"] = _display_bytes(category.get("bytes"))
+    for category in result.get("categories", {}).values():
+        if isinstance(category, dict):
+            category["display"] = _display_bytes(category.get("bytes"))
+    for title in result.get("titles", []):
+        title["display"] = _display_bytes(title.get("bytes"))
+        for category in title.get("categories", {}).values():
+            if isinstance(category, dict):
+                category["display"] = _display_bytes(category.get("bytes"))
+        for folder in title.get("folders", []):
+            if isinstance(folder, dict):
+                folder["display"] = _display_bytes(folder.get("bytes"))
     for group in result.get("changes", {}).values():
         group["net_display"] = _signed_bytes_display(int(group.get("net_bytes") or 0))
     for item in result.get("items", []):
@@ -1176,8 +1189,8 @@ def media_trailer_changes(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
 
 TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
-    "get_media_trailer_changes": (
-        "Get trailer counts, current logical trailer size, and trailer size changes for configured movie and TV library folders. Use for trailer storage questions. Trailer sizes are not array usage.",
+    "get_media_library_contents": (
+        "Get movie and TV library folder sizes, title folders, subfolders, file categories, and size changes. Use for questions about files inside media libraries. Library sizes are not array usage.",
         {
             "type": "object",
             "properties": {
@@ -1188,7 +1201,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
             },
             "additionalProperties": False,
         },
-        media_trailer_changes,
+        media_library_contents,
     ),
     "get_media_inventory_changes": (
         "Get Sonarr/Radarr snapshot additions, removals, replacements, old/new sizes and per-instance totals. Use for storage-change evidence; logical sizes are not array usage or proven deletion causes.",

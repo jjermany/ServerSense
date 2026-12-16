@@ -112,7 +112,8 @@ Last updated: 2026-10-21
 - [x] scoped GitHub Actions cache v2 with non-blocking cache exports; build, verification and registry-push failures remain fatal
 - [x] Docker publishing prefers the public `mirror.gcr.io` Hub cache and retries the BuildKit bootstrap image after anonymous Hub rate limits
 - [x] Browser-test image builds prefer the same Hub cache and retry Dockerfile base-image pulls after anonymous Hub rate limits
-- [x] opt-in read-only library scans measure trailer files and expose logical trailer size changes to SENSE without paths or a filesystem tool
+- [x] opt-in read-only library scans measure title folders and subfolders and expose logical library size changes to SENSE without paths or a filesystem tool
+- [x] Settings library paths open a bounded directory picker for the signed-in administrator
 - [x] migration upgrade/downgrade/upgrade round trip
 - [x] Python and npm dependency audits report no known vulnerabilities
 - [x] browser visual QA at desktop/mobile sizes and axe scans for setup and dashboard

@@ -19,7 +19,11 @@ from serversense.schemas import (
 from serversense.security import current_user
 from serversense.services import codex, http_requests, model_context
 from serversense.services.ai_config import public_ai_settings, read_ai_config
-from serversense.services.media_trailers import public_library_settings, save_library_roots
+from serversense.services.media_libraries import (
+    browse_library_directories,
+    public_library_settings,
+    save_library_roots,
+)
 from serversense.services.model_fallback import fallback_config
 from serversense.services.notifications import DELIVERY_ERRORS, provider_from_config
 from serversense.services.secrets import decrypt_secret, encrypt_secret
@@ -534,8 +538,8 @@ def _require_codex_idle(db: Session) -> None:
 
 def _library_response(db: Session) -> dict[str, Any]:
     payload = public_library_settings(db)
-    size = payload.get("trailer_bytes")
-    payload["trailer_display"] = (
+    size = payload.get("library_bytes")
+    payload["library_display"] = (
         _signed_bytes_display(int(size)).lstrip("+") if isinstance(size, int) else None
     )
     return payload
@@ -544,6 +548,17 @@ def _library_response(db: Session) -> dict[str, Any]:
 @router.get("/media-libraries")
 def get_media_libraries(db: Session = Depends(get_db)) -> dict[str, Any]:
     return _library_response(db)
+
+
+@router.get("/media-libraries/directories")
+def get_media_library_directories(
+    path: str | None = Query(default=None, max_length=240),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return browse_library_directories(db, path)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.put("/media-libraries")

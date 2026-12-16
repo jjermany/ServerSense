@@ -51,8 +51,9 @@ function mockApi(ai: AITestConfig = aiConfig, route: Route = () => undefined) {
         roots: [],
         scan_status: "not_configured",
         scan_captured_at: null,
-        trailer_count: null,
-        trailer_display: null,
+        title_count: null,
+        file_count: null,
+        library_display: null,
       });
     }
     if (path.startsWith("/api/settings/ai/model-info")) return Promise.resolve(noReasoning);
@@ -141,8 +142,9 @@ describe("AI settings", () => {
           roots: [],
           scan_status: "not_configured",
           scan_captured_at: null,
-          trailer_count: null,
-          trailer_display: null,
+          title_count: null,
+          file_count: null,
+          library_display: null,
         });
       }
       return Promise.resolve(aiConfig);
@@ -513,7 +515,7 @@ describe("AI settings", () => {
     });
   });
 
-  it("saves mounted library folders for trailer scans", async () => {
+  it("saves mounted library folders for library scans", async () => {
     window.history.replaceState(null, "", "#integrations");
     mockApi(aiConfig, (path, options) => {
       if (path === "/api/settings/media-libraries" && options?.method === "PUT") {
@@ -525,8 +527,9 @@ describe("AI settings", () => {
           })),
           scan_status: "pending",
           scan_captured_at: null,
-          trailer_count: null,
-          trailer_display: null,
+          title_count: null,
+          file_count: null,
+          library_display: null,
         };
       }
       return undefined;
@@ -544,7 +547,49 @@ describe("AI settings", () => {
       ),
     );
     expect(await screen.findByText("Library folders saved.")).toBeVisible();
-    expect(screen.getByText(/Waiting for the first complete trailer scan/)).toBeVisible();
+    expect(screen.getByText(/Waiting for the first complete library scan/)).toBeVisible();
+  });
+
+  it("opens a folder picker from the library path field", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    mockApi(aiConfig, (path) => {
+      if (path === "/api/settings/media-libraries/directories") {
+        return {
+          path: null,
+          parent: null,
+          selectable: false,
+          directories: [{ name: "/mnt/user", path: "/mnt/user" }],
+          truncated: false,
+        };
+      }
+      if (path === "/api/settings/media-libraries/directories?path=%2Fmnt%2Fuser") {
+        return {
+          path: "/mnt/user",
+          parent: null,
+          selectable: false,
+          directories: [{ name: "Movies", path: "/mnt/user/Movies" }],
+          truncated: false,
+        };
+      }
+      if (path === "/api/settings/media-libraries/directories?path=%2Fmnt%2Fuser%2FMovies") {
+        return {
+          path: "/mnt/user/Movies",
+          parent: "/mnt/user",
+          selectable: true,
+          directories: [],
+          truncated: false,
+        };
+      }
+      return undefined;
+    });
+    render(<SettingsPage />);
+    expect(await screen.findByRole("heading", { name: "Library folders" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    fireEvent.click(screen.getByLabelText("Container path"));
+    fireEvent.click(await screen.findByRole("button", { name: "/mnt/user" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Movies" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use this folder" }));
+    expect(screen.getByLabelText("Container path")).toHaveValue("/mnt/user/Movies");
   });
 
   it("adds multiple independently named Radarr instances", async () => {
