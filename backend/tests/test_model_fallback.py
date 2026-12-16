@@ -74,6 +74,80 @@ def test_fallback_credentials_are_private_preserved_and_independently_clearable(
     assert invalid.status_code == 422
 
 
+def test_fallback_connection_can_be_saved_before_a_model_is_chosen(
+    authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = authenticated_client.put(
+        "/api/settings/ai",
+        json={
+            "provider": "openai_compatible",
+            "model": "grok-4.7",
+            "endpoint": "https://api.x.ai/v1",
+            "api_key": "xai-primary-key",
+            "fallback_provider": "openai_compatible",
+            "fallback_model": "",
+            "fallback_endpoint": "https://api.x.ai",
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["fallback_model"] == ""
+    requested: list[tuple[str, str]] = []
+
+    def fake_get(url: str, **kwargs: Any) -> httpx.Response:
+        requested.append((url, kwargs.get("headers", {}).get("Authorization", "")))
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "grok-4.7"}, {"id": "latest"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr("serversense.api.settings.http_requests.get", fake_get)
+    discovered = authenticated_client.get("/api/settings/ai/models?target=fallback")
+    assert discovered.status_code == 200
+    assert [row["id"] for row in discovered.json()["models"]] == ["grok-4.7", "latest"]
+    assert requested == [("https://api.x.ai/v1/models", "Bearer xai-primary-key")]
+    untested = authenticated_client.post("/api/settings/ai/test?target=fallback")
+    assert untested.status_code == 422
+    assert "model" in untested.json()["detail"].lower()
+
+
+def test_changing_fallback_endpoint_drops_the_previous_fallback_key(
+    authenticated_client: TestClient,
+) -> None:
+    first = authenticated_client.put(
+        "/api/settings/ai",
+        json={
+            "provider": "openai_compatible",
+            "model": "grok-4.7",
+            "endpoint": "https://api.x.ai",
+            "api_key": "xai-primary-key",
+            "fallback_provider": "openai_compatible",
+            "fallback_model": "latest",
+            "fallback_endpoint": "https://api.x.ai/v1",
+            "fallback_api_key": "xai-fallback-key",
+        },
+    )
+    assert first.status_code == 200
+    moved = authenticated_client.put(
+        "/api/settings/ai",
+        json={
+            "provider": "openai_compatible",
+            "model": "grok-4.7",
+            "endpoint": "https://api.x.ai",
+            "fallback_provider": "ollama",
+            "fallback_model": "llama3.2:3b",
+            "fallback_endpoint": "http://ollama.test:11434",
+        },
+    )
+    assert moved.status_code == 200
+    assert moved.json()["api_key_configured"] is True
+    assert moved.json()["fallback_api_key_configured"] is False
+    with SessionLocal() as db:
+        saved = read_ai_config(db, include_secret=True)
+        assert saved["api_key"] == "xai-primary-key"
+        assert saved["fallback_api_key"] == ""
+
+
 def create_job() -> str:
     with SessionLocal() as db:
         user = User(

@@ -61,6 +61,10 @@ const isConnectionSaved = (draft: Draft, config: AIConfig, target: AIModelTarget
   return draft.endpoint.trim() === saved.endpoint.trim();
 };
 
+const connectionEndpoint = (value: string) => value.trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+const sameConnection = (leftProvider: string, leftEndpoint: string, rightProvider: string, rightEndpoint: string) =>
+  leftProvider === rightProvider && connectionEndpoint(leftEndpoint) === connectionEndpoint(rightEndpoint);
+
 type ConnectionFieldsProps = {
   target: AIModelTarget;
   config: AIConfig;
@@ -79,9 +83,13 @@ function ConnectionFields({ target, config, draft, onChange, info, retryInfo, cl
   const saved = savedConnection(config, target);
   const connectionSaved = isConnectionSaved(draft, config, target);
   const active = draft.provider !== "disabled";
+  const reusesPrimaryKey =
+    fallback &&
+    sameConnection(draft.provider, draft.endpoint, config.provider || "disabled", config.endpoint ?? "") &&
+    Boolean(config.api_key_configured);
   const discoveryKey =
     connectionSaved && DISCOVERABLE.has(draft.provider) && saved.endpoint.trim()
-      ? `${saved.provider}|${saved.endpoint}|${saved.keyConfigured}`
+      ? `${saved.provider}|${saved.endpoint}|${saved.keyConfigured || reusesPrimaryKey}`
       : null;
 
   return (
@@ -156,7 +164,13 @@ function ConnectionFields({ target, config, draft, onChange, info, retryInfo, cl
                 type="password"
                 value={draft.apiKey}
                 onChange={(event) => onChange({ apiKey: event.target.value })}
-                placeholder={saved.keyConfigured ? "Configured — leave blank to keep" : "Optional for local endpoints"}
+                placeholder={
+                  saved.keyConfigured
+                    ? "Configured — leave blank to keep"
+                    : reusesPrimaryKey
+                      ? "Uses saved primary API key"
+                      : "Optional for local endpoints"
+                }
               />
             </div>
             {saved.keyConfigured && (
@@ -228,11 +242,11 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
       provider: primary.provider,
       model: primary.model.trim(),
       endpoint: primary.provider === "codex" ? "" : primary.endpoint.trim(),
-      reasoning_effort: primaryInfo.reasoning || null,
+      reasoning_effort: primaryInfo.reasoning || "default",
       fallback_provider: fallback.provider,
       fallback_model: fallback.model.trim(),
       fallback_endpoint: fallback.provider === "codex" ? "" : fallback.endpoint.trim(),
-      fallback_reasoning_effort: fallbackInfo.reasoning || null,
+      fallback_reasoning_effort: fallbackInfo.reasoning || "default",
       conversation_retention_days: Number(retention),
       response_timeout_seconds: Number(timeout.amount) * (timeout.unit === "minutes" ? 60 : 1),
       notify_long_running_jobs: notifyLongJobs,

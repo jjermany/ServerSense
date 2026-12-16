@@ -47,3 +47,17 @@ def ai_base_url(value: str) -> str:
     if lowered == "/v1" or lowered.endswith("/v1"):
         path = path[: -len("/v1")].rstrip("/")
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def same_ai_connection(provider_a: str, endpoint_a: str, provider_b: str, endpoint_b: str) -> bool:
+    """Return whether two saved AI connections address the same provider host."""
+    if provider_a != provider_b:
+        return False
+    if provider_a in {"disabled", "codex"}:
+        return True
+    try:
+        left = ai_base_url(endpoint_a) if endpoint_a.strip() else ""
+        right = ai_base_url(endpoint_b) if endpoint_b.strip() else ""
+    except ValueError:
+        return endpoint_a.strip().rstrip("/") == endpoint_b.strip().rstrip("/")
+    return left == right

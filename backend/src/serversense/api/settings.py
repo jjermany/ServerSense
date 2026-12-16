@@ -18,7 +18,7 @@ from serversense.services.model_fallback import fallback_config
 from serversense.services.notifications import DELIVERY_ERRORS, provider_from_config
 from serversense.services.secrets import decrypt_secret, encrypt_secret
 from serversense.services.timezones import time_zone_details, validate_time_zone
-from serversense.services.urls import ai_base_url, validate_http_url
+from serversense.services.urls import ai_base_url, same_ai_connection, validate_http_url
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(current_user)])
 
@@ -112,24 +112,41 @@ def update_ai_settings(payload: AISettings, db: Session = Depends(get_db)) -> di
             payload.fallback_endpoint = validate_http_url(payload.fallback_endpoint)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-    if payload.fallback_provider != "disabled" and not payload.fallback_model.strip():
-        raise HTTPException(422, "Select a fallback model or disable fallback.")
     if payload.fallback_provider not in {"disabled", "codex"} and not payload.fallback_endpoint:
         raise HTTPException(422, "A fallback endpoint is required.")
     current = db.get(Setting, "ai")
+    stored = dict(current.value) if current else {}
     value = payload.model_dump(exclude={"api_key", "fallback_api_key"})
     if payload.fallback_provider == "codex":
         value["fallback_endpoint"] = ""
-    if payload.fallback_api_key:
-        value["fallback_api_key_encrypted"] = encrypt_secret(payload.fallback_api_key)
-    elif current and current.value.get("fallback_api_key_encrypted"):
-        value["fallback_api_key_encrypted"] = current.value["fallback_api_key_encrypted"]
     if payload.provider == "codex":
         value["endpoint"] = ""
+    if payload.fallback_api_key:
+        value["fallback_api_key_encrypted"] = encrypt_secret(payload.fallback_api_key)
+    elif (
+        current
+        and stored.get("fallback_api_key_encrypted")
+        and same_ai_connection(
+            str(stored.get("fallback_provider", "disabled")),
+            str(stored.get("fallback_endpoint", "")),
+            payload.fallback_provider,
+            str(value.get("fallback_endpoint", "")),
+        )
+    ):
+        value["fallback_api_key_encrypted"] = stored["fallback_api_key_encrypted"]
     if payload.api_key:
         value["api_key_encrypted"] = encrypt_secret(payload.api_key)
-    elif current and current.value.get("api_key_encrypted"):
-        value["api_key_encrypted"] = current.value["api_key_encrypted"]
+    elif (
+        current
+        and stored.get("api_key_encrypted")
+        and same_ai_connection(
+            str(stored.get("provider", "disabled")),
+            str(stored.get("endpoint", "")),
+            payload.provider,
+            str(value.get("endpoint", "")),
+        )
+    ):
+        value["api_key_encrypted"] = stored["api_key_encrypted"]
     if current:
         current.value = value
     else:
@@ -163,9 +180,17 @@ def clear_fallback_api_key(db: Session = Depends(get_db)) -> dict[str, Any]:
 def _target_config(db: Session, target: str) -> dict[str, Any]:
     config = read_ai_config(db, include_secret=True)
     if target == "fallback":
-        selected = fallback_config(config | {"provider": "configured"})
+        selected = fallback_config(
+            config
+            | {
+                "provider": config["provider"]
+                if config.get("provider") != "disabled"
+                else "configured"
+            },
+            require_model=False,
+        )
         if selected is None:
-            raise HTTPException(422, "Configure and save a fallback model first.")
+            raise HTTPException(422, "Save the fallback provider and endpoint first.")
         return selected
     return config
 
@@ -178,6 +203,8 @@ async def test_ai_settings(
     db.commit()
     if config.get("provider") == "disabled":
         return {"healthy": True, "detail": "SENSE is using built-in deterministic mode"}
+    if not str(config.get("model", "")).strip():
+        raise HTTPException(422, "Select and save a model before testing the connection.")
     if config.get("provider") == "codex":
         if not config.get("model"):
             raise HTTPException(422, "Select and save a Codex model before testing the connection.")
@@ -311,7 +338,7 @@ def _test_compatible_ai(
         if not isinstance(content, str) or not content.strip():
             raise ValueError("The model returned no visible test response")
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(502, f"Model endpoint is unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(502, _connection_error(exc)) from exc
     return {
         "healthy": True,
         "detail": f"Connected to {config.get('model')}{_context_detail(profile)}",
@@ -362,6 +389,17 @@ async def discover_ai_models(
         return await asyncio.to_thread(_discover_models, config)
     except (httpx.HTTPError, ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(502, _discovery_error(exc)) from exc
+
+
+def _connection_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {401, 403}:
+            return "Model endpoint is unavailable: the provider rejected the API key."
+        return f"Model endpoint is unavailable: HTTP {status}"
+    if isinstance(exc, ValueError):
+        return f"Model endpoint is unavailable: {exc}"
+    return f"Model endpoint is unavailable: {type(exc).__name__}"
 
 
 def _discovery_error(exc: Exception) -> str:
