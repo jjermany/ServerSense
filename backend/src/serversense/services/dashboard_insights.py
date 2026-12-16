@@ -28,6 +28,7 @@ from serversense.services.tools import (
     _signed_bytes_display,
     media_activity_summary,
     media_inventory_changes,
+    media_trailer_changes,
     storage_forecast,
     upcoming_media,
 )
@@ -68,6 +69,7 @@ Review every fact, then choose what matters most. Lead with any urgent alert, th
 - When cleanup is present, mention it: it explains why the measured change is smaller than the growth rate. Forecasts already exclude cleanups; never adjust them.
 - Write sizes and counts as digits exactly as supplied, such as +231 GB or 1.4 TB, never spelled out.
 - Media sizes are logical file sizes, not array usage. Never add instances together or say they caused the array change. Mention at most two, naming the instance. Prefer media_inventory; use media_history only without it.
+- Trailer sizes are logical file sizes from the library scan, not array usage. Mention trailers only when media_trailers reports a current size or a period change.
 - When tracking_since is present, describe changes as since that date, not the full week, and never compare media with the array change. Name specific gaps such as a failed scan, unknown sizes or lower bounds. Otherwise, if media does not account for the array change, say the available history does not explain the full change; never say the cause is unknown.
 - Mention disks or containers only when attention, not_running or unhealthy lists a problem.
 - Upcoming entries are air or release dates; never call them scheduled imports or guaranteed downloads.
@@ -509,6 +511,7 @@ def _facts(db: Session) -> dict[str, Any] | None:
         bool(media.get("upgrade_titles_truncated")) or len(titles) > 10
     )
     inventory = media_inventory_changes(db, {"days": 7, "limit": 10})
+    trailers = media_trailer_changes(db, {"days": 7, "limit": 10})
     inventory_instances = inventory["instances"]
     inventory["instances"] = inventory_instances[:20]
     inventory["omitted_instance_count"] = max(0, len(inventory_instances) - 20)
@@ -558,6 +561,7 @@ def _facts(db: Session) -> dict[str, Any] | None:
         ],
         "media_activity_7_days": media,
         "media_inventory_changes_7_days": inventory,
+        "media_trailer_changes_7_days": trailers,
         "upcoming_media_24_hours": upcoming,
     }
 
@@ -576,6 +580,41 @@ def _media_title(item: dict[str, Any]) -> str:
 
 def _without_empty(value: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in value.items() if item not in (None, "", [], {}, 0, False)}
+
+
+def _compact_trailers(trailers: dict[str, Any]) -> dict[str, Any]:
+    if trailers.get("status") in {None, "not_configured"}:
+        return {}
+    sized = [item for item in trailers.get("items", []) if item.get("logical_net_display")]
+    largest = sorted(
+        sized,
+        key=lambda item: abs(int(item.get("logical_net_bytes") or 0)),
+        reverse=True,
+    )[:2]
+    return _without_empty(
+        {
+            "scan": trailers.get("status"),
+            "trailers": trailers.get("trailer_count"),
+            "current_size": trailers.get("current_display"),
+            "net_size": trailers.get("known_logical_net_display")
+            if trailers.get("baseline_covers_requested_start")
+            else None,
+            "tracking_since": None
+            if trailers.get("baseline_covers_requested_start")
+            else trailers.get("baseline_at_local_display") or "no completed scan",
+            "largest_changes": [
+                _without_empty(
+                    {
+                        "library": _short(item.get("library")),
+                        "title": _short(item.get("title")),
+                        "change": item.get("change_type"),
+                        "size": item.get("logical_net_display"),
+                    }
+                )
+                for item in largest
+            ],
+        }
+    )
 
 
 def _compact_inventory(inventory: dict[str, Any], detail: _Detail = _FULL_DETAIL) -> dict[str, Any]:
@@ -749,6 +788,7 @@ def _compact_facts(facts: dict[str, Any], detail: _Detail) -> dict[str, Any]:
         "media_inventory_7_days": _compact_inventory(
             facts["media_inventory_changes_7_days"], detail
         ),
+        "media_trailers_7_days": _compact_trailers(facts.get("media_trailer_changes_7_days") or {}),
         "media_history_7_days": _compact_history(media, detail),
         "upcoming_24_hours": _without_empty(
             {
@@ -779,6 +819,7 @@ def _model_facts(facts: dict[str, Any]) -> str:
     # Alerts and array facts always stay; optional detail is dropped least useful first.
     for key in (
         "upcoming_24_hours",
+        "media_trailers_7_days",
         "media_history_7_days",
         "resources",
         "media_inventory_7_days",

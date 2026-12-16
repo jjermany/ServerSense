@@ -19,6 +19,7 @@ from serversense.models import (
     MetricSample,
     Setting,
 )
+from serversense.services.media_trailers import trailer_changes
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.permissions import ActionRequest, ActionRisk, policy
 from serversense.services.snapshots import latest_inventory
@@ -1149,7 +1150,46 @@ def media_inventory_changes(db: Session, args: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def media_trailer_changes(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    result = trailer_changes(db, args)
+    current = result.get("current_bytes")
+    net = result.get("known_logical_net_bytes")
+    result["current_display"] = (
+        _signed_bytes_display(int(current)).lstrip("+") if isinstance(current, int) else None
+    )
+    result["known_logical_net_display"] = (
+        _signed_bytes_display(int(net)) if isinstance(net, int) else None
+    )
+    for library in result.get("libraries", []):
+        size = library.get("current_bytes")
+        library["current_display"] = (
+            _signed_bytes_display(int(size)).lstrip("+") if isinstance(size, int) else None
+        )
+    for group in result.get("changes", {}).values():
+        group["net_display"] = _signed_bytes_display(int(group.get("net_bytes") or 0))
+    for item in result.get("items", []):
+        change = item.get("logical_net_bytes")
+        item["logical_net_display"] = (
+            _signed_bytes_display(int(change)) if isinstance(change, int) else None
+        )
+    return result
+
+
 TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
+    "get_media_trailer_changes": (
+        "Get trailer counts, current logical trailer size, and trailer size changes for configured movie and TV library folders. Use for trailer storage questions. Trailer sizes are not array usage.",
+        {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "minimum": 1, "maximum": 365},
+                "today": {"type": "boolean"},
+                "library": {"type": "string", "maxLength": 80},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "additionalProperties": False,
+        },
+        media_trailer_changes,
+    ),
     "get_media_inventory_changes": (
         "Get Sonarr/Radarr snapshot additions, removals, replacements, old/new sizes and per-instance totals. Use for storage-change evidence; logical sizes are not array usage or proven deletion causes.",
         {
