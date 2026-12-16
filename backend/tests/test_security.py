@@ -16,7 +16,7 @@ from serversense.db import Base, get_db
 from serversense.middleware import MAX_API_BODY_BYTES
 from serversense.models import User
 from serversense.security import LoginRateLimiter
-from serversense.services.urls import validate_http_url
+from serversense.services.urls import ai_base_url, validate_http_url
 
 
 @pytest.mark.parametrize(
@@ -42,6 +42,27 @@ def test_endpoint_validation_preserves_lan_services_and_webhook_queries() -> Non
         "https://hooks.test/?token=abc",
     ):
         assert validate_http_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://api.x.ai", "https://api.x.ai"),
+        ("https://api.x.ai/", "https://api.x.ai"),
+        ("https://api.x.ai/v1", "https://api.x.ai"),
+        ("https://api.x.ai/v1/", "https://api.x.ai"),
+        ("https://api.x.ai/v1/models", "https://api.x.ai"),
+        ("https://api.x.ai/v1/chat/completions", "https://api.x.ai"),
+        ("https://api.openai.com/v1", "https://api.openai.com"),
+        ("https://api.groq.com/openai/v1", "https://api.groq.com/openai"),
+        ("http://ollama:11434", "http://ollama:11434"),
+        ("http://192.168.1.8:8000/proxy", "http://192.168.1.8:8000/proxy"),
+    ],
+)
+def test_ai_base_url_accepts_documented_openai_compatible_addresses(
+    url: str, expected: str
+) -> None:
+    assert ai_base_url(url) == expected
 
 
 def test_installation_requires_an_explicit_secret(monkeypatch: pytest.MonkeyPatch) -> None:

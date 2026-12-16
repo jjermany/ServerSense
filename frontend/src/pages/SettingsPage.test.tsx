@@ -174,6 +174,14 @@ describe("AI settings", () => {
     expect(screen.getByLabelText("Model").tagName).toBe("SELECT");
   });
 
+  it("explains that Grok and other compatible providers accept a /v1 base URL", async () => {
+    mockApi({ ...aiConfig, provider: "openai_compatible", endpoint: "https://api.x.ai" });
+    render(<SettingsPage />);
+    expect(await screen.findByPlaceholderText("https://api.x.ai")).toBeInTheDocument();
+    expect(screen.getByText(/https:\/\/api\.x\.ai for Grok/)).toBeInTheDocument();
+    expect(screen.getByText(/trailing \/v1 is accepted/)).toBeInTheDocument();
+  });
+
   it("does not auto-discover models before an endpoint is saved", async () => {
     mockApi({ ...aiConfig, provider: "ollama", endpoint: "" });
     render(<SettingsPage />);

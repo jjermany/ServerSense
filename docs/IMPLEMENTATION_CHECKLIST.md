@@ -84,6 +84,7 @@ Last updated: 2026-10-21
 - [x] deterministic intent router with explicit ServerSense/SENSE AI provenance, configuration-aware sidebar status, and no-model factual telemetry responses
 - [x] persistent bounded FIFO AI job queue with immutable model snapshots, explicit cancel/retry, uninterrupted post-threshold streaming, and restart interruption recovery
 - [x] provider model discovery with a selectable detected-model dropdown, minimal-generation health test, native-tool capability hints, and curated-context fallback
+- [x] OpenAI-compatible model discovery accepts documented `/v1` base URLs such as Grok's `https://api.x.ai/v1`, reads object-shaped capability metadata, and reports authentication or model-list failures without exposing secrets
 - [x] conversation summaries, structured references, model/provider message provenance, rename, search, configurable retention, and cascade deletion
 - [x] separate background and hard-runtime settings, total context/telemetry budgets, retention/tool compatibility, timing diagnostics, UTC-safe live/persisted per-message elapsed time, and Ask SENSE job UI
 - [x] partial-response preservation for timeout/cancel/failure/interruption, explicit provider-inactivity/connection versus overall-runtime error details, plus deduplicated global/per-job long-running notifications, dismissible in-app notices, and category-controlled delivery of 200-character plain-text result summaries through configured notification providers

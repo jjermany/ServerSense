@@ -31,7 +31,7 @@ from serversense.services.tools import (
     storage_forecast,
     upcoming_media,
 )
-from serversense.services.urls import validate_http_url
+from serversense.services.urls import ai_base_url
 
 REFRESH_INTERVAL = timedelta(hours=6)
 MINIMUM_REFRESH_INTERVAL = timedelta(minutes=15)
@@ -847,7 +847,7 @@ def refresh_dashboard_summary(
         selected_provider = selected["provider"]
         if selected_provider == "codex":
             return codex.complete(selected, payload["messages"], payload["max_tokens"])
-        selected_endpoint = validate_http_url(str(selected.get("endpoint", ""))).rstrip("/")
+        selected_endpoint = ai_base_url(str(selected.get("endpoint", "")))
         selected_headers = {"Content-Type": "application/json"}
         if selected.get("api_key"):
             selected_headers["Authorization"] = f"Bearer {selected['api_key']}"

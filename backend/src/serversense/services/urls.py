@@ -1,4 +1,4 @@
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 
 def validate_http_url(value: str) -> str:
@@ -24,3 +24,26 @@ def validate_http_url(value: str) -> str:
             "URL must be HTTP(S), with a valid host/port and no embedded credentials or fragment"
         )
     return value
+
+
+_OPENAI_ROUTE_SUFFIXES = ("/v1/chat/completions", "/v1/models")
+
+
+def ai_base_url(value: str) -> str:
+    """Return the AI origin ServerSense appends ``/v1/...`` routes onto.
+
+    OpenAI-compatible providers, including Grok, document a base URL that already
+    ends in ``/v1``. Strip that suffix, and a pasted models or chat-completions
+    path, so discovery and inference do not request ``/v1/v1/...``.
+    """
+    parsed = urlsplit(validate_http_url(value))
+    path = parsed.path.rstrip("/")
+    lowered = path.lower()
+    for suffix in _OPENAI_ROUTE_SUFFIXES:
+        if lowered.endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+            lowered = path.lower()
+            break
+    if lowered == "/v1" or lowered.endswith("/v1"):
+        path = path[: -len("/v1")].rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))

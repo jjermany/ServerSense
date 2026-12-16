@@ -381,6 +381,47 @@ async def test_openai_compatible_context_metadata_or_default(monkeypatch: Monkey
     assert big.default_reasoning == "default"
 
 
+async def test_grok_model_metadata_uses_normalized_v1_base_and_reasoning_levels(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "grok-4.7",
+                        "aliases": ["grok-4"],
+                        "context_length": 256000,
+                        "capabilities": {
+                            "reasoning_effort": ["low", "medium", "high", "xhigh"],
+                            "default_reasoning_effort": "high",
+                        },
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: _real_async(httpx.MockTransport(handler), kwargs)
+    )
+    profile = await model_context.model_profile(
+        {
+            "provider": "openai_compatible",
+            "endpoint": "https://api.x.ai/v1",
+            "model": "grok-4.7",
+            "api_key": "xai-test-key",
+        }
+    )
+    assert requested == ["https://api.x.ai/v1/models"]
+    assert (profile.context_length, profile.context_source) == (256000, "provider")
+    assert profile.reasoning_options == ("default", "low", "medium", "high")
+    assert profile.thinking is True
+
+
 def test_reasoning_capability_mapping() -> None:
     assert ollama_reasoning(["completion", "thinking"], "qwen3", "qwen3.5:4b") == (
         ("off", "on"),
