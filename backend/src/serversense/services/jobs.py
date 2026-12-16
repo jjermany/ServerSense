@@ -19,6 +19,7 @@ from serversense.models import (
     MediaActivity,
     MediaInventoryChange,
     MediaSchedule,
+    MediaTrailerChange,
     MetricSample,
     Session,
     Setting,
@@ -37,6 +38,7 @@ from serversense.services.dashboard_insights import (
     set_dashboard_refresh_state,
 )
 from serversense.services.integrations import collect_media_integrations
+from serversense.services.media_trailers import collect_media_trailers
 from serversense.services.notifications import dispatch_notifications
 from serversense.services.proactive import explain_alerts
 
@@ -104,6 +106,12 @@ def collection_cycle(
                 and ai_config.get("model")
             ):
                 collect_media_integrations(db)
+            if include_integrations:
+                try:
+                    collect_media_trailers(db)
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning("Media trailer collection failed: %s", type(exc).__name__)
         except Exception:
             logger.exception("Monitoring collection cycle failed")
         return True
@@ -124,6 +132,7 @@ def cleanup_cycle() -> None:
         db.execute(delete(StorageSample).where(StorageSample.timestamp < cutoff))
         db.execute(delete(MediaActivity).where(MediaActivity.occurred_at < cutoff))
         db.execute(delete(MediaInventoryChange).where(MediaInventoryChange.observed_at < cutoff))
+        db.execute(delete(MediaTrailerChange).where(MediaTrailerChange.observed_at < cutoff))
         db.execute(
             delete(MediaSchedule).where(MediaSchedule.scheduled_at < now - timedelta(days=2))
         )

@@ -62,6 +62,27 @@ def _alembic(backend: Path, config_dir: Path, target: str) -> None:
 
 
 @pytest.mark.parametrize("existing", [False, True])
+def test_media_trailer_migration_starts_without_a_baseline(tmp_path: Path, existing: bool) -> None:
+    backend = Path(__file__).resolve().parents[1]
+    database = tmp_path / "serversense.db"
+    if existing:
+        _alembic(backend, tmp_path, "1bd1fccb7b21")
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "INSERT INTO integrations (provider, name, enabled, config, created_at, updated_at) "
+                "VALUES ('radarr', 'Existing library', 1, '{}', '2026-12-01', '2026-12-01')"
+            )
+            connection.commit()
+    _alembic(backend, tmp_path, "head")
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT count(*) FROM integrations").fetchone()[0] == int(
+            existing
+        )
+        assert connection.execute("SELECT count(*) FROM media_trailer_snapshots").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM media_trailer_changes").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("existing", [False, True])
 def test_media_inventory_migration_preserves_sources_and_starts_without_fake_baselines(
     tmp_path: Path, existing: bool
 ) -> None:

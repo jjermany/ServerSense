@@ -46,6 +46,15 @@ function mockApi(ai: AITestConfig = aiConfig, route: Route = () => undefined) {
     if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
     if (path.endsWith("/general")) return Promise.resolve(generalConfig);
     if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+    if (path === "/api/settings/media-libraries") {
+      return Promise.resolve({
+        roots: [],
+        scan_status: "not_configured",
+        scan_captured_at: null,
+        trailer_count: null,
+        trailer_display: null,
+      });
+    }
     if (path.startsWith("/api/settings/ai/model-info")) return Promise.resolve(noReasoning);
     if (path.startsWith("/api/settings/ai/models")) return Promise.resolve({ models: [] });
     if (path === "/api/settings/ai/codex/models") return Promise.resolve({ models: [{ id: "gpt-5.4" }] });
@@ -106,6 +115,7 @@ const generalConfig = {
   timezone_warning: null,
 };
 const integrationsConfig = { available_providers: [], configured: [] };
+type LibraryRootDraft = { id?: string; name: string; path: string; kind: string };
 
 describe("AI settings", () => {
   beforeEach(() => {
@@ -126,6 +136,15 @@ describe("AI settings", () => {
           inventory_status: "collection_failed", inventory_captured_at: "2026-10-21T18:00:00Z", inventory_file_count: 123,
         }],
       });
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({
+          roots: [],
+          scan_status: "not_configured",
+          scan_captured_at: null,
+          trailer_count: null,
+          trailer_display: null,
+        });
+      }
       return Promise.resolve(aiConfig);
     });
     window.history.replaceState(null, "", "#integrations");
@@ -233,6 +252,9 @@ describe("AI settings", () => {
       if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
       if (path.endsWith("/general")) return Promise.resolve(generalConfig);
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       return Promise.resolve(aiConfig);
     });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -363,6 +385,9 @@ describe("AI settings", () => {
       }
       if (path.endsWith("/general")) return Promise.resolve(fallback);
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       return Promise.resolve(aiConfig);
     });
     render(<SettingsPage />);
@@ -390,6 +415,9 @@ describe("AI settings", () => {
       if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
       if (path.endsWith("/general")) return Promise.resolve(generalConfig);
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       return Promise.resolve(aiConfig);
     });
 
@@ -413,6 +441,9 @@ describe("AI settings", () => {
       if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
       if (path.endsWith("/general")) return Promise.resolve(generalConfig);
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       return Promise.resolve(configured);
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -438,6 +469,9 @@ describe("AI settings", () => {
       if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
       if (path.endsWith("/general")) return Promise.resolve(generalConfig);
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       return Promise.resolve(aiConfig);
     });
 
@@ -479,12 +513,49 @@ describe("AI settings", () => {
     });
   });
 
+  it("saves mounted library folders for trailer scans", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    mockApi(aiConfig, (path, options) => {
+      if (path === "/api/settings/media-libraries" && options?.method === "PUT") {
+        const body = JSON.parse(String(options.body));
+        return {
+          roots: body.roots.map((root: LibraryRootDraft, index: number) => ({
+            ...root,
+            id: root.id ?? `root${index}`,
+          })),
+          scan_status: "pending",
+          scan_captured_at: null,
+          trailer_count: null,
+          trailer_display: null,
+        };
+      }
+      return undefined;
+    });
+    render(<SettingsPage />);
+    expect(await screen.findByRole("heading", { name: "Library folders" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    fireEvent.change(screen.getByLabelText("Library name"), { target: { value: "Movies" } });
+    fireEvent.change(screen.getByLabelText("Container path"), { target: { value: "/media/movies" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save library folders" }));
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        "/api/settings/media-libraries",
+        expect.objectContaining({ method: "PUT" }),
+      ),
+    );
+    expect(await screen.findByText("Library folders saved.")).toBeVisible();
+    expect(screen.getByText(/Waiting for the first complete trailer scan/)).toBeVisible();
+  });
+
   it("adds multiple independently named Radarr instances", async () => {
     vi.mocked(api).mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/api/integrations" && options?.method === "POST") {
         return Promise.resolve({ id: 9 });
       }
       if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+      if (path === "/api/settings/media-libraries") {
+        return Promise.resolve({ roots: [], scan_status: "not_configured" });
+      }
       if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
       if (path.endsWith("/general")) return Promise.resolve(generalConfig);
       return Promise.resolve(aiConfig);

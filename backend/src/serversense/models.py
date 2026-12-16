@@ -301,3 +301,26 @@ class MediaInventoryChange(Base):
     before: Mapped[dict | None] = mapped_column(JSON)
     after: Mapped[dict | None] = mapped_column(JSON)
     net_bytes: Mapped[int | None] = mapped_column(Integer)
+
+
+class MediaTrailerSnapshot(Base):
+    """Latest complete trailer scan; paths are not stored."""
+
+    __tablename__ = "media_trailer_snapshots"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    baseline_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    roots_fingerprint: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict] = mapped_column(JSON)
+
+
+class MediaTrailerChange(Base):
+    __tablename__ = "media_trailer_changes"
+    __table_args__ = (Index("ix_media_trailer_changes_observed_at", "observed_at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    previous_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    change_type: Mapped[str] = mapped_column(String(24))
+    before: Mapped[dict | None] = mapped_column(JSON)
+    after: Mapped[dict | None] = mapped_column(JSON)
+    net_bytes: Mapped[int | None] = mapped_column(Integer)

@@ -10,14 +10,21 @@ from sqlalchemy.orm import Session
 
 from serversense.db import get_db
 from serversense.models import AIJob, Alert, Setting
-from serversense.schemas import AISettings, AlertSettings, GeneralSettingsUpdate
+from serversense.schemas import (
+    AISettings,
+    AlertSettings,
+    GeneralSettingsUpdate,
+    MediaLibrarySettings,
+)
 from serversense.security import current_user
 from serversense.services import codex, http_requests, model_context
 from serversense.services.ai_config import public_ai_settings, read_ai_config
+from serversense.services.media_trailers import public_library_settings, save_library_roots
 from serversense.services.model_fallback import fallback_config
 from serversense.services.notifications import DELIVERY_ERRORS, provider_from_config
 from serversense.services.secrets import decrypt_secret, encrypt_secret
 from serversense.services.timezones import time_zone_details, validate_time_zone
+from serversense.services.tools import _signed_bytes_display
 from serversense.services.urls import ai_base_url, same_ai_connection, validate_http_url
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(current_user)])
@@ -523,6 +530,31 @@ def _require_codex_idle(db: Session) -> None:
             409,
             "Wait for queued or active Codex jobs to finish, or cancel them, before changing the ChatGPT account.",
         )
+
+
+def _library_response(db: Session) -> dict[str, Any]:
+    payload = public_library_settings(db)
+    size = payload.get("trailer_bytes")
+    payload["trailer_display"] = (
+        _signed_bytes_display(int(size)).lstrip("+") if isinstance(size, int) else None
+    )
+    return payload
+
+
+@router.get("/media-libraries")
+def get_media_libraries(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return _library_response(db)
+
+
+@router.put("/media-libraries")
+def update_media_libraries(
+    payload: MediaLibrarySettings, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        save_library_roots(db, [root.model_dump() for root in payload.roots])
+        return _library_response(db)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/general")

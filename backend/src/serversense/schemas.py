@@ -151,6 +151,21 @@ class JobNotificationPreference(BaseModel):
     notify_on_completion: bool
 
 
+class MediaLibraryRoot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = Field(default=None, max_length=32)
+    name: str = Field(min_length=1, max_length=80)
+    path: str = Field(min_length=1, max_length=240)
+    kind: str = Field(pattern="^(movie|tv)$")
+
+
+class MediaLibrarySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    roots: list[MediaLibraryRoot] = Field(default_factory=list, max_length=8)
+
+
 class MediaIntegrationRequest(BaseModel):
     provider: str = Field(pattern="^(sonarr|radarr)$")
     name: str = Field(min_length=1, max_length=160)

@@ -59,6 +59,19 @@ type GeneralConfig = {
   timezone_configurable: boolean;
   timezone_warning?: string | null;
 };
+type LibraryRoot = {
+  id?: string;
+  name: string;
+  path: string;
+  kind: "movie" | "tv";
+};
+type LibraryConfig = {
+  roots: LibraryRoot[];
+  scan_status: string;
+  scan_captured_at?: string | null;
+  trailer_count?: number | null;
+  trailer_display?: string | null;
+};
 type IntegrationsConfig = {
   available_providers: Array<{
     key: string;
@@ -149,6 +162,8 @@ export default function SettingsPage() {
   const [alerts, setAlerts] = useState<AlertConfig>();
   const [general, setGeneral] = useState<GeneralConfig>();
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
+  const [libraries, setLibraries] = useState<LibraryConfig>();
+  const [libraryDraft, setLibraryDraft] = useState<LibraryRoot[]>([]);
   const { actions, runAction } = useActionStatus();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
@@ -166,17 +181,20 @@ export default function SettingsPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const [ai, alertConfig, generalConfig, integrationsConfig] = await Promise.all([
+        const [ai, alertConfig, generalConfig, integrationsConfig, libraryConfig] = await Promise.all([
           api<AIConfig>("/api/settings/ai"),
           api<AlertConfig>("/api/settings/alerts"),
           api<GeneralConfig>("/api/settings/general"),
           api<IntegrationsConfig>("/api/integrations"),
+          api<LibraryConfig>("/api/settings/media-libraries"),
         ]);
         if (cancelled) return;
         setConfig(ai);
         setAlerts(alertConfig);
         setGeneral(generalConfig);
         setIntegrations(integrationsConfig);
+        setLibraries(libraryConfig);
+        setLibraryDraft(libraryConfig.roots ?? []);
         setLoadState("ready");
       } catch (error) {
         if (cancelled) return;
@@ -195,7 +213,7 @@ export default function SettingsPage() {
     return () => window.removeEventListener("hashchange", updateSection);
   }, []);
 
-  if (loadState !== "ready" || !config || !alerts || !general || !integrations) {
+  if (loadState !== "ready" || !config || !alerts || !general || !integrations || !libraries) {
     return (
       <div className="page settings-page">
         <PageHeader eyebrow="CONFIGURATION" title="Settings">
@@ -327,6 +345,30 @@ export default function SettingsPage() {
   };
   const refreshIntegrations = async () => {
     setIntegrations(await api<IntegrationsConfig>("/api/integrations"));
+  };
+  const saveMediaLibraries = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await runAction(
+      "library-save",
+      "Saving library folders…",
+      async () => {
+        const saved = await api<LibraryConfig>("/api/settings/media-libraries", {
+          method: "PUT",
+          body: JSON.stringify({
+            roots: libraryDraft.map((root) => ({
+              id: root.id,
+              name: root.name,
+              path: root.path,
+              kind: root.kind,
+            })),
+          }),
+        });
+        setLibraries(saved);
+        setLibraryDraft(saved.roots);
+        return saved;
+      },
+      "Library folders saved.",
+    );
   };
   const saveMediaIntegration = async (
     e: FormEvent<HTMLFormElement>,
@@ -991,6 +1033,125 @@ export default function SettingsPage() {
                 </div>
               </form>
             </div>
+          </Card>
+          <Card className="settings-card" hidden={activeSection !== "integrations"} aria-label="Media library folders">
+            <form {...nonCredentialInput} className="media-integrations" onSubmit={(event) => void saveMediaLibraries(event)}>
+              <div className="settings-title">
+                <span>
+                  <Database />
+                </span>
+                <div>
+                  <h2>Library folders</h2>
+                  <p>
+                    Mount each movie or TV share read-only, then enter the container path.
+                    ServerSense measures trailer files named with -trailer, trailer video files,
+                    and files in a trailers folder. Paths stay on the server.
+                  </p>
+                </div>
+              </div>
+              <p className="muted">
+                {libraries.scan_captured_at
+                  ? `${libraries.trailer_count ?? 0} trailers · ${libraries.trailer_display ?? "size unavailable"} · Last complete scan ${formatDateTime(libraries.scan_captured_at, timeZone)}.`
+                  : libraries.roots.length
+                    ? "Waiting for the first complete trailer scan."
+                    : "No library folders are configured."}
+                {libraries.scan_status === "collection_failed" &&
+                  " Latest scan failed; the previous snapshot is preserved. Scanning retries automatically."}
+                {general.demo_mode
+                  ? " Demo mode does not scan library folders."
+                  : " Scans run hourly after the folders are saved."}
+              </p>
+              {libraryDraft.map((root, index) => (
+                <div className="media-integration-editor" key={root.id ?? `new-${index}`}>
+                  <div className="field-grid three">
+                    <label>
+                      Library name
+                      <input
+                        {...nonCredentialInput}
+                        value={root.name}
+                        onChange={(event) =>
+                          setLibraryDraft((current) =>
+                            current.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, name: event.target.value } : item,
+                            ),
+                          )
+                        }
+                        required
+                      />
+                    </label>
+                    <label>
+                      Type
+                      <select
+                        value={root.kind}
+                        onChange={(event) =>
+                          setLibraryDraft((current) =>
+                            current.map((item, itemIndex) =>
+                              itemIndex === index
+                                ? { ...item, kind: event.target.value as "movie" | "tv" }
+                                : item,
+                            ),
+                          )
+                        }
+                      >
+                        <option value="movie">Movies</option>
+                        <option value="tv">TV</option>
+                      </select>
+                    </label>
+                    <label>
+                      Container path
+                      <input
+                        {...nonCredentialInput}
+                        value={root.path}
+                        onChange={(event) =>
+                          setLibraryDraft((current) =>
+                            current.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, path: event.target.value } : item,
+                            ),
+                          )
+                        }
+                        placeholder="/media/movies"
+                        required
+                      />
+                    </label>
+                  </div>
+                  <div className="form-actions">
+                    <button
+                      className="secondary danger"
+                      type="button"
+                      onClick={() =>
+                        setLibraryDraft((current) => current.filter((_, itemIndex) => itemIndex !== index))
+                      }
+                    >
+                      <Trash2 size={16} /> Remove folder
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <div className="form-actions">
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={libraryDraft.length >= 8}
+                  onClick={() =>
+                    setLibraryDraft((current) => [
+                      ...current,
+                      { name: "", path: "", kind: "movie" },
+                    ])
+                  }
+                >
+                  <Plus size={16} /> Add folder
+                </button>
+                <button className="primary" disabled={actions["library-save"]?.phase === "pending"}>
+                  {actions["library-save"]?.phase === "pending" ? (
+                    <LoaderCircle className="spin" size={16} />
+                  ) : (
+                    <Save size={16} />
+                  )}
+                  Save library folders
+                </button>
+              </div>
+              <ActionFeedback status={actions["library-save"]} />
+            </form>
           </Card>
           <Card className="settings-card" hidden={activeSection !== "advanced"} aria-label="Maintenance settings">
             <span id="advanced" />
