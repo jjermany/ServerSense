@@ -240,6 +240,20 @@ describe("AI settings", () => {
     expect(await screen.findByRole("heading", { name: "SENSE AI" })).toBeVisible();
   });
 
+  it("lets a Grok fallback reuse the saved primary API key", async () => {
+    mockApi({
+      ...aiConfig,
+      provider: "openai_compatible",
+      model: "grok-4.7",
+      endpoint: "https://api.x.ai/v1",
+      api_key_configured: true,
+    });
+    render(<SettingsPage />);
+    fireEvent.change(await screen.findByLabelText("Fallback provider"), { target: { value: "openai_compatible" } });
+    fireEvent.change(screen.getByLabelText(/Fallback endpoint/), { target: { value: "https://api.x.ai" } });
+    expect(screen.getByPlaceholderText("Uses saved primary API key")).toBeInTheDocument();
+  });
+
   it("saves an independent Ollama fallback and tests that saved connection", async () => {
     render(<SettingsPage />);
     const provider = await screen.findByLabelText("Fallback provider");
