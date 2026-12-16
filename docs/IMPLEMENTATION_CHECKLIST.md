@@ -111,6 +111,7 @@ Last updated: 2026-10-21
 - [x] GitHub Actions verification gate and GitHub Container Registry publishing on push
 - [x] scoped GitHub Actions cache v2 with non-blocking cache exports; build, verification and registry-push failures remain fatal
 - [x] Docker publishing prefers the public `mirror.gcr.io` Hub cache and retries the BuildKit bootstrap image after anonymous Hub rate limits
+- [x] Browser-test image builds prefer the same Hub cache and retry Dockerfile base-image pulls after anonymous Hub rate limits
 - [x] migration upgrade/downgrade/upgrade round trip
 - [x] Python and npm dependency audits report no known vulnerabilities
 - [x] browser visual QA at desktop/mobile sizes and axe scans for setup and dashboard
