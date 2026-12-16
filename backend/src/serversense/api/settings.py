@@ -18,7 +18,7 @@ from serversense.services.model_fallback import fallback_config
 from serversense.services.notifications import DELIVERY_ERRORS, provider_from_config
 from serversense.services.secrets import decrypt_secret, encrypt_secret
 from serversense.services.timezones import time_zone_details, validate_time_zone
-from serversense.services.urls import validate_http_url
+from serversense.services.urls import ai_base_url, validate_http_url
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(current_user)])
 
@@ -31,10 +31,42 @@ _DISCOVERY_TIMEOUT = 30.0
 _TEST_TIMEOUT = 60.0
 
 
+def _model_records(payload: Any) -> list[Any]:
+    if not isinstance(payload, dict):
+        return []
+    records = payload.get("data")
+    if isinstance(records, list):
+        return records
+    # xAI language-model listings use ``models`` instead of OpenAI's ``data``.
+    records = payload.get("models")
+    return records if isinstance(records, list) else []
+
+
+def _supports_tools(record: dict[str, Any]) -> bool | None:
+    supports_tools = record.get("supports_tools")
+    if isinstance(supports_tools, bool):
+        return supports_tools
+    capabilities = record.get("capabilities")
+    # An absent capability list means unknown, not "no tool support". xAI reports
+    # capabilities as an object, which is also unknown rather than a tool list.
+    if isinstance(capabilities, list) and capabilities:
+        return any(
+            str(item).lower() in {"tools", "tool_use", "function_calling"} for item in capabilities
+        )
+    return None
+
+
+def _chat_model(record: dict[str, Any]) -> bool:
+    modalities = record.get("output_modalities")
+    if isinstance(modalities, list) and modalities:
+        return any(str(item).lower() == "text" for item in modalities)
+    return True
+
+
 def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
     if config.get("provider") == "disabled":
         return {"models": [], "selected_exists": False, "provider": "disabled"}
-    endpoint = validate_http_url(str(config.get("endpoint", ""))).rstrip("/")
+    endpoint = ai_base_url(str(config.get("endpoint", "")))
     if not endpoint.startswith(("http://", "https://")):
         raise ValueError("AI endpoint must use HTTP or HTTPS")
     response = http_requests.get(
@@ -43,25 +75,15 @@ def _discover_models(config: dict[str, Any]) -> dict[str, Any]:
         timeout=_DISCOVERY_TIMEOUT,
     )
     response.raise_for_status()
-    payload = response.json()
-    records = payload.get("data", []) if isinstance(payload, dict) else []
     models = []
-    for record in records[:500]:
-        if not isinstance(record, dict) or not record.get("id"):
+    for record in _model_records(response.json())[:500]:
+        if not isinstance(record, dict) or not record.get("id") or not _chat_model(record):
             continue
-        capabilities = record.get("capabilities") or []
-        supports_tools = record.get("supports_tools")
-        # An absent capability list means unknown, not "no tool support".
-        if supports_tools is None and isinstance(capabilities, list) and capabilities:
-            supports_tools = any(
-                str(item).lower() in {"tools", "tool_use", "function_calling"}
-                for item in capabilities
-            )
         models.append(
             {
                 "id": str(record["id"]),
                 "owned_by": record.get("owned_by"),
-                "supports_tools": supports_tools,
+                "supports_tools": _supports_tools(record),
             }
         )
     selected = str(config.get("model", ""))
@@ -187,7 +209,7 @@ async def test_ai_settings(
         profile = await model_context.model_profile(config, use_cache=False)
     except ValueError as exc:
         raise HTTPException(502, f"Model endpoint is unavailable: {type(exc).__name__}") from exc
-    endpoint = str(config.get("endpoint", "")).rstrip("/")
+    endpoint = ai_base_url(str(config.get("endpoint", "")))
     if (
         config.get("provider") == "ollama"
         and profile.native_chat is not False
@@ -212,7 +234,7 @@ def _test_ollama_native(
     config: dict[str, Any], profile: model_context.ModelProfile
 ) -> dict[str, Any] | None:
     """Test native /api/chat; return None when the endpoint lacks native routes."""
-    endpoint = str(config.get("endpoint", "")).rstrip("/")
+    endpoint = ai_base_url(str(config.get("endpoint", "")))
     ceiling = model_context.ollama_dynamic_ceiling(profile)
     loaded = profile.context_length if profile.context_source == "loaded" else None
     payload: dict[str, Any] = {
@@ -258,7 +280,7 @@ def _test_ollama_native(
 def _test_compatible_ai(
     config: dict[str, Any], profile: model_context.ModelProfile
 ) -> dict[str, Any]:
-    endpoint = str(config.get("endpoint", "")).rstrip("/")
+    endpoint = ai_base_url(str(config.get("endpoint", "")))
     try:
         discovery = _discover_models(config)
         if discovery["models"] and not discovery["selected_exists"]:
@@ -267,7 +289,9 @@ def _test_compatible_ai(
             "model": config.get("model"),
             "messages": [{"role": "user", "content": "Reply with OK."}],
             "temperature": 0,
-            "max_tokens": 8,
+            # Reasoning models can spend a tiny max_tokens budget before any
+            # visible text. Keep the probe small but large enough for "OK".
+            "max_tokens": 64,
             "stream": False,
         }
         if config.get("provider") == "ollama":
@@ -321,7 +345,7 @@ async def ai_model_info(
         ) from exc
     if provider == "ollama":
         profile = model_context.ollama_api_profile(
-            profile, str(selected.get("endpoint", "")).rstrip("/")
+            profile, ai_base_url(str(selected.get("endpoint", "")))
         )
     return profile.as_api()
 
@@ -337,7 +361,28 @@ async def discover_ai_models(
     try:
         return await asyncio.to_thread(_discover_models, config)
     except (httpx.HTTPError, ValueError, json.JSONDecodeError) as exc:
-        raise HTTPException(502, f"Could not discover models: {type(exc).__name__}") from exc
+        raise HTTPException(502, _discovery_error(exc)) from exc
+
+
+def _discovery_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        detail = exc.provider_detail if isinstance(exc, http_requests.ProviderHTTPError) else ""
+        if status in {401, 403}:
+            message = "Could not discover models: the provider rejected the API key."
+        elif status == 404:
+            message = (
+                "Could not discover models: the provider did not return a model list. "
+                "Check the saved endpoint."
+            )
+        else:
+            message = f"Could not discover models: the provider returned HTTP {status}."
+        if detail and status not in {401, 403}:
+            return f"{message} {detail}"
+        return message
+    if isinstance(exc, ValueError):
+        return f"Could not discover models: {exc}"
+    return f"Could not discover models: {type(exc).__name__}"
 
 
 async def _codex_models(selected: str = "") -> dict[str, Any]:

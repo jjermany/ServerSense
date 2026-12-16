@@ -24,7 +24,7 @@ import httpx
 
 from serversense.services import http_requests
 from serversense.services.http_requests import BoundedDecoder
-from serversense.services.urls import validate_http_url
+from serversense.services.urls import ai_base_url
 
 ContextSource = Literal[
     "loaded", "modelfile", "model_max", "default", "provider", "unknown", "dynamic"
@@ -304,6 +304,26 @@ def _supports_tools(record: dict[str, Any]) -> bool | None:
     return None
 
 
+def openai_reasoning(
+    record: dict[str, Any] | None,
+) -> tuple[tuple[str, ...], str | None, bool | None]:
+    """Map OpenAI-compatible model metadata onto ServerSense reasoning choices."""
+    if not record:
+        return OPENAI_REASONING_OPTIONS, "default", None
+    capabilities = record.get("capabilities")
+    efforts = capabilities.get("reasoning_effort") if isinstance(capabilities, dict) else None
+    if not isinstance(efforts, list) or not efforts:
+        return OPENAI_REASONING_OPTIONS, "default", None
+    options = ["default"]
+    for item in efforts[:20]:
+        level = str(item).lower()
+        if level in REASONING_LEVELS and level not in options:
+            options.append(level)
+    if len(options) == 1:
+        return OPENAI_REASONING_OPTIONS, "default", True
+    return tuple(options), "default", True
+
+
 def openai_record_context(record: dict[str, Any]) -> int | None:
     for key in _OPENAI_CONTEXT_KEYS:
         value = _bounded_int(record.get(key))
@@ -452,6 +472,8 @@ async def _probe_openai(
     try:
         payload = await _get_json(client, "GET", f"{endpoint}/v1/models", headers)
         records = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(records, list) and isinstance(payload, dict):
+            records = payload.get("models")
         if isinstance(records, list):
             record = next(
                 (
@@ -461,23 +483,34 @@ async def _probe_openai(
                 ),
                 None,
             )
+            if record is None:
+                record = next(
+                    (
+                        item
+                        for item in records[:500]
+                        if isinstance(item, dict)
+                        and model in {str(alias) for alias in item.get("aliases") or []}
+                    ),
+                    None,
+                )
     except _PROBE_ERRORS as exc:
         if strict:
             raise ModelProbeError("The model endpoint did not return its model list") from exc
     context = openai_record_context(record) if record else None
+    options, default, thinking = openai_reasoning(record)
     return ModelProfile(
         model=model,
         context_length=context or OPENAI_DEFAULT_CONTEXT,
         context_source="provider" if context else "default",
-        reasoning_options=OPENAI_REASONING_OPTIONS,
-        default_reasoning="default",
+        reasoning_options=options,
+        default_reasoning=default,
         supports_tools=_supports_tools(record) if record else None,
-        thinking=None,
+        thinking=thinking,
     )
 
 
 def _endpoint(config: dict[str, Any]) -> str:
-    endpoint = validate_http_url(str(config.get("endpoint", ""))).rstrip("/")
+    endpoint = ai_base_url(str(config.get("endpoint", "")))
     if not endpoint.startswith(("http://", "https://")):
         raise ValueError("AI endpoint must use HTTP or HTTPS")
     return endpoint

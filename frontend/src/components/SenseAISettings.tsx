@@ -138,12 +138,12 @@ function ConnectionFields({ target, config, draft, onChange, info, retryInfo, cl
               type="url"
               value={draft.endpoint}
               onChange={(event) => onChange({ endpoint: event.target.value })}
-              placeholder={draft.provider === "ollama" ? "http://host.docker.internal:11434" : "https://api.example.com"}
+              placeholder={draft.provider === "ollama" ? "http://host.docker.internal:11434" : "https://api.x.ai"}
             />
             <small>
               {draft.provider === "ollama"
                 ? "Your Ollama server address, e.g. http://host.docker.internal:11434 — ServerSense sizes the context automatically."
-                : "The provider's base URL without /v1, e.g. https://api.example.com."}
+                : "The provider's base URL, e.g. https://api.x.ai for Grok. A trailing /v1 is accepted. Save the endpoint and API key before refreshing models."}
             </small>
           </div>
           <div className="credential-field">
