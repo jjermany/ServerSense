@@ -66,6 +66,10 @@ jobs:
         working-directory: frontend
         run: npx playwright install --with-deps chromium
 
+      # The browser suite builds the production image, which pulls Docker Hub bases.
+      - name: Prefer Docker Hub mirror for browser tests
+        run: bash .github/scripts/prefer-docker-hub-mirror.sh --base-images
+
       - name: Verify packaged application in Chromium
         working-directory: frontend
         run: npm run test:e2e
@@ -97,39 +101,7 @@ jobs:
       # GitHub-hosted runners share Docker Hub's anonymous pull quota. Prefer the
       # public pull-through cache, then retry the BuildKit bootstrap image.
       - name: Prepare Docker Hub pulls
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo mkdir -p /etc/docker
-          sudo python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          path = Path("/etc/docker/daemon.json")
-          data = json.loads(path.read_text() or "{}") if path.exists() else {}
-          mirrors = [mirror for mirror in data.get("registry-mirrors") or [] if mirror]
-          cache = "https://mirror.gcr.io"
-          data["registry-mirrors"] = [cache, *[mirror for mirror in mirrors if mirror != cache]]
-          path.write_text(json.dumps(data, indent=2) + "\n")
-          PY
-          sudo systemctl restart docker
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if docker info >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          docker info >/dev/null
-          image="moby/buildkit:buildx-stable-1"
-          for attempt in 1 2 3 4 5; do
-            if docker pull "$image"; then
-              exit 0
-            fi
-            echo "BuildKit image pull failed (attempt ${attempt}/5); retrying..."
-            sleep $((attempt * 8))
-          done
-          echo "Could not pull ${image} after retries."
-          exit 1
+        run: bash .github/scripts/prefer-docker-hub-mirror.sh --buildkit
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

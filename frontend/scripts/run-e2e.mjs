@@ -88,9 +88,21 @@ async function runAttempt(attempt) {
   }
 }
 
-run("docker", ["build", "--build-arg", "VERSION=e2e", "-t", imageName, "."], {
-  stdio: "inherit",
-});
+const buildAttempts = process.env.CI ? 4 : 1;
+for (let attempt = 1; ; attempt += 1) {
+  try {
+    run("docker", ["build", "--build-arg", "VERSION=e2e", "-t", imageName, "."], {
+      stdio: "inherit",
+    });
+    break;
+  } catch (error) {
+    if (attempt >= buildAttempts) throw error;
+    console.warn(
+      `Docker image build attempt ${attempt} failed (${error.message}). Retrying.`,
+    );
+    spawnSync("sleep", [String(attempt * 8)], { stdio: "ignore" });
+  }
+}
 for (let attempt = 1; ; attempt += 1) {
   try {
     await runAttempt(attempt);
