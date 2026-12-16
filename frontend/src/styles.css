@@ -2072,6 +2072,41 @@ button {
 .media-integration-editor h4 {
   margin: 0 0 14px;
 }
+.library-picker {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+.library-picker-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+.library-picker-bar span {
+  display: grid;
+  gap: 4px;
+}
+.library-picker-bar strong {
+  font-size: 14px;
+}
+.library-picker-bar b {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 500;
+}
+.library-picker-list {
+  display: grid;
+  gap: 8px;
+  max-height: 240px;
+  overflow: auto;
+}
+.library-picker-list button {
+  justify-content: flex-start;
+}
 .media-enabled {
   align-self: end;
   min-height: 42px;

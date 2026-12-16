@@ -15,7 +15,7 @@ Build or pull the ServerSense image, then create a container with:
 - `/dev` → `/dev` read-only for SMART access.
 - Extra Parameters: `--cap-add=SYS_RAWIO --device-cgroup-rule='b 8:* r' --device-cgroup-rule='b 259:* r'` for read-only SATA/SAS and NVMe access, including SAT passthrough.
 - `/var/run/docker.sock` → `/var/run/docker.sock` read-only for container inventory.
-- Optional trailer scan: mount each movie or TV share read-only, for example `/mnt/user/Movies` → `/media/movies:ro`, then add `/media/movies` under **Settings → Integrations → Library folders**. Do not mount `/mnt/user`.
+- Optional library scan: if the container already mounts `/mnt/user`, open **Settings → Integrations → Library folders**, click the container path, and choose each movie or TV folder, for example `/mnt/user/Movies`. Otherwise mount each library share read-only, for example `/mnt/user/Movies` → `/media/movies:ro`, and choose `/media/movies`. Do not save `/mnt/user` itself.
 - `SERVERSENSE_SECRET_KEY` → a stable random 64-character hex string.
 - `TZ=America/Chicago` (or another valid IANA timezone) for every displayed date and time.
 
