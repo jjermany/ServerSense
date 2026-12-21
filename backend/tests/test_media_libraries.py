@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -154,6 +155,51 @@ def test_library_questions_require_the_library_tool() -> None:
     )
     assert "get_media_library_contents" in TOOLS
     assert "path" not in TOOLS["get_media_library_contents"][1]["properties"]
+
+
+def test_scan_skips_non_regular_files_and_rejects_escaped_roots(tmp_path: Path) -> None:
+    library = tmp_path / "movies"
+    _write(library / "Dune (2021)" / "Dune (2021).mkv", 20)
+    fifo = library / "Dune (2021)" / "notes.pipe"
+    fifo.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(fifo)
+    titles = scan_library_roots(
+        [{"id": "movies1", "name": "Movies", "path": str(library), "kind": "movie"}]
+    )
+    stored = next(iter(titles.values()))
+    assert stored["file_count"] == 1
+    blocked = tmp_path / "blocked"
+    blocked.symlink_to("/sys")
+    with pytest.raises(ValueError, match="library_unavailable"):
+        scan_library_roots(
+            [{"id": "movies1", "name": "Movies", "path": str(blocked), "kind": "movie"}]
+        )
+
+
+def test_renaming_a_library_updates_the_stored_snapshot(db: Session, tmp_path: Path) -> None:
+    library = tmp_path / "movies"
+    _write(library / "Dune (2021)" / "Dune (2021).mkv", 20)
+    saved = save_library_roots(db, [{"name": "Movies", "path": str(library), "kind": "movie"}])
+    collect_media_libraries(db, datetime(2026, 12, 1, tzinfo=UTC))
+    save_library_roots(
+        db,
+        [
+            {
+                "id": saved["roots"][0]["id"],
+                "name": "Films",
+                "path": str(library),
+                "kind": "tv",
+            }
+        ],
+    )
+    result = execute_tool(db, "get_media_library_contents", {"library": "Films"})
+    assert result["title_count"] == 1
+    assert result["libraries"][0]["kind"] == "tv"
+    snapshot = db.get(MediaLibrarySnapshot, 1)
+    assert snapshot is not None
+    stored = next(iter(snapshot.titles.values()))
+    assert stored["library"] == "Films"
+    assert stored["kind"] == "tv"
 
 
 def test_directory_picker_lists_child_folders_and_rejects_blocked_paths(

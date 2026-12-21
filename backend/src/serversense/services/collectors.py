@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from serversense.config import Settings
 from serversense.models import DiskSample, DockerSample, MetricSample, Setting, StorageSample
+from serversense.services.snapshots import DOCKER_INVENTORY_KEY
 from serversense.services.storage import LIVE_STORAGE_KEY
 
 # The Docker SDK transports over requests; its timeouts and connection failures are
@@ -69,6 +70,8 @@ class Snapshot:
     state: dict[str, Any] = field(default_factory=dict)
     # Latest reading for display; never added to the slower storage history.
     live_storage: dict[str, Any] | None = None
+    # True only after a successful Docker inventory, including a measured empty host.
+    containers_collected: bool = False
 
 
 class Collector(ABC):
@@ -118,6 +121,13 @@ class LinuxCollector(Collector):
         memory = psutil.virtual_memory()
         network = psutil.net_io_counters()
         disk = self._storage_usage() if include_storage else None
+        containers: list[dict[str, Any]] = []
+        containers_collected = False
+        if include_containers:
+            collected = self._docker_containers()
+            if collected is not None:
+                containers = collected
+                containers_collected = True
         return Snapshot(
             timestamp=now,
             metric={
@@ -138,70 +148,83 @@ class LinuxCollector(Collector):
                 if disk
                 else None
             ),
-            containers=self._docker_containers() if include_containers else [],
+            containers=containers,
+            containers_collected=containers_collected,
             state=(
                 {"array_status": "available", "hostname": platform.node()} if include_state else {}
             ),
         )
 
-    def _docker_containers(self) -> list[dict[str, Any]]:
+    def _docker_containers(self) -> list[dict[str, Any]] | None:
         client: docker.DockerClient | None = None
         try:
             client = docker.DockerClient(base_url=self.settings.docker_socket, timeout=5)
+            listed = list(client.containers.list(all=True))
             result = []
-            for container in client.containers.list(all=True):
-                state = container.attrs.get("State", {})
-                cpu_percent: float | None = None
-                memory_bytes: int | None = None
-                if state.get("Running"):
-                    try:
-                        stats = cast(dict[str, Any], container.stats(stream=False))
-                        cpu = stats.get("cpu_stats", {})
-                        previous = stats.get("precpu_stats", {})
-                        cpu_delta = cpu.get("cpu_usage", {}).get("total_usage", 0) - previous.get(
-                            "cpu_usage", {}
-                        ).get("total_usage", 0)
-                        system_delta = cpu.get("system_cpu_usage", 0) - previous.get(
-                            "system_cpu_usage", 0
-                        )
-                        cores = (
-                            cpu.get("online_cpus")
-                            or len(cpu.get("cpu_usage", {}).get("percpu_usage", []))
-                            or 1
-                        )
-                        if system_delta > 0 and cpu_delta >= 0:
-                            cpu_percent = cpu_delta / system_delta * cores * 100
-                        memory = stats.get("memory_stats", {})
-                        memory_bytes = int(memory.get("usage", 0)) or None
-                    except DOCKER_STATS_ERRORS as exc:
-                        # Degrade one container's live stats; keep its inventory record.
-                        logger.debug("Docker container stats unavailable: %s", type(exc).__name__)
-                        cpu_percent = None
-                        memory_bytes = None
-                started_raw = state.get("StartedAt")
-                started_at = None
-                if started_raw and not str(started_raw).startswith("0001-"):
-                    try:
-                        started_at = datetime.fromisoformat(str(started_raw).replace("Z", "+00:00"))
-                    except ValueError:
-                        pass
-                result.append(
-                    {
-                        "container_id": container.short_id,
-                        "name": container.name,
-                        "image": container.attrs.get("Config", {}).get("Image", "unknown"),
-                        "status": state.get("Status", container.status),
-                        "health": state.get("Health", {}).get("Status"),
-                        "started_at": started_at,
-                        "cpu_percent": cpu_percent,
-                        "memory_bytes": memory_bytes,
-                        "restart_count": container.attrs.get("RestartCount", 0),
-                    }
-                )
+            inspect_failures = 0
+            for container in listed:
+                try:
+                    state = container.attrs.get("State", {})
+                    cpu_percent: float | None = None
+                    memory_bytes: int | None = None
+                    if state.get("Running"):
+                        try:
+                            stats = cast(dict[str, Any], container.stats(stream=False))
+                            cpu = stats.get("cpu_stats", {})
+                            previous = stats.get("precpu_stats", {})
+                            cpu_delta = cpu.get("cpu_usage", {}).get(
+                                "total_usage", 0
+                            ) - previous.get("cpu_usage", {}).get("total_usage", 0)
+                            system_delta = cpu.get("system_cpu_usage", 0) - previous.get(
+                                "system_cpu_usage", 0
+                            )
+                            cores = (
+                                cpu.get("online_cpus")
+                                or len(cpu.get("cpu_usage", {}).get("percpu_usage", []))
+                                or 1
+                            )
+                            if system_delta > 0 and cpu_delta >= 0:
+                                cpu_percent = cpu_delta / system_delta * cores * 100
+                            memory = stats.get("memory_stats", {})
+                            memory_bytes = int(memory.get("usage", 0)) or None
+                        except DOCKER_STATS_ERRORS as exc:
+                            # Degrade one container's live stats; keep its inventory record.
+                            logger.debug(
+                                "Docker container stats unavailable: %s", type(exc).__name__
+                            )
+                            cpu_percent = None
+                            memory_bytes = None
+                    started_raw = state.get("StartedAt")
+                    started_at = None
+                    if started_raw and not str(started_raw).startswith("0001-"):
+                        try:
+                            started_at = datetime.fromisoformat(
+                                str(started_raw).replace("Z", "+00:00")
+                            )
+                        except ValueError:
+                            pass
+                    result.append(
+                        {
+                            "container_id": container.short_id,
+                            "name": container.name,
+                            "image": container.attrs.get("Config", {}).get("Image", "unknown"),
+                            "status": state.get("Status", container.status),
+                            "health": state.get("Health", {}).get("Status"),
+                            "started_at": started_at,
+                            "cpu_percent": cpu_percent,
+                            "memory_bytes": memory_bytes,
+                            "restart_count": container.attrs.get("RestartCount", 0),
+                        }
+                    )
+                except DOCKER_ERRORS as exc:
+                    inspect_failures += 1
+                    logger.debug("Docker container inventory unavailable: %s", type(exc).__name__)
+            if listed and not result and inspect_failures:
+                return None
             return result
         except DOCKER_ERRORS as exc:
             logger.info("Docker telemetry unavailable: %s", type(exc).__name__)
-            return []
+            return None
         finally:
             if client is not None:
                 client.close()
@@ -452,8 +475,11 @@ class UnraidCollector(LinuxCollector):
     def _normalize_disk(self, data: dict[str, str], timestamp: datetime) -> dict[str, Any]:
         device = data.get("device", "")
         smart = self._smart(device) if device else {}
-        total = self._number(data.get("size")) * 1024
-        free = self._number(data.get("fsFree")) * 1024
+        fs_size = self._number(data.get("fsSize")) * 1024
+        raw_size = self._number(data.get("size")) * 1024
+        # Filesystem capacity matches array/pool math; raw disk size includes overhead.
+        total = fs_size if fs_size > 0 else raw_size
+        free = min(self._number(data.get("fsFree")) * 1024, total) if total > 0 else 0
         return {
             "timestamp": timestamp,
             "disk_id": data.get("id") or data.get("name", device),
@@ -612,7 +638,7 @@ def persist_snapshot(db: Session, snapshot: Snapshot, include_storage: bool = Tr
     for disk in snapshot.disks:
         db.add(DiskSample(**disk))
     previous_containers: dict[str, DockerSample] = {}
-    if snapshot.containers:
+    if snapshot.containers_collected:
         previous_timestamp = db.scalar(
             select(DockerSample.timestamp).order_by(desc(DockerSample.timestamp)).limit(1)
         )
@@ -623,19 +649,25 @@ def persist_snapshot(db: Session, snapshot: Snapshot, include_storage: bool = Tr
                     select(DockerSample).where(DockerSample.timestamp == previous_timestamp)
                 )
             }
-    for container in snapshot.containers:
-        container_id = str(container["container_id"])
-        db.add(
-            DockerSample(
-                timestamp=snapshot.timestamp,
-                state_changed_at=_container_state_changed_at(
-                    container,
-                    previous_containers.get(container_id),
-                    snapshot.timestamp,
-                ),
-                **container,
+        for container in snapshot.containers:
+            container_id = str(container["container_id"])
+            db.add(
+                DockerSample(
+                    timestamp=snapshot.timestamp,
+                    state_changed_at=_container_state_changed_at(
+                        container,
+                        previous_containers.get(container_id),
+                        snapshot.timestamp,
+                    ),
+                    **container,
+                )
             )
-        )
+        inventory = db.get(Setting, DOCKER_INVENTORY_KEY)
+        inventory_value = {"timestamp": snapshot.timestamp.isoformat()}
+        if inventory:
+            inventory.value = inventory_value
+        else:
+            db.add(Setting(key=DOCKER_INVENTORY_KEY, value=inventory_value))
     if snapshot.state:
         state = db.get(Setting, "monitoring_state")
         value = {

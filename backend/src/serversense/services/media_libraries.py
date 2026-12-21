@@ -221,11 +221,13 @@ def _finalize_title(record: dict[str, Any]) -> dict[str, Any]:
 def _measure_file(candidate: Path, resolved_root: Path) -> tuple[Path, int]:
     if candidate.is_symlink():
         target = candidate.resolve()
-        if not _inside(resolved_root, target) or not target.is_file():
+        if not _inside(resolved_root, target):
             raise LibraryScanError("library_escape")
+        if not target.is_file():
+            raise LibraryScanError("skip_file")
         return target.relative_to(resolved_root), target.stat().st_size
     if not candidate.is_file():
-        raise LibraryScanError("library_unreadable")
+        raise LibraryScanError("skip_file")
     return candidate.relative_to(resolved_root), candidate.stat().st_size
 
 
@@ -241,6 +243,10 @@ def scan_library_roots(roots: list[dict[str, str]]) -> dict[str, dict[str, Any]]
         resolved_root = root_path.resolve()
         if not resolved_root.is_dir():
             raise LibraryScanError("library_unavailable")
+        try:
+            validate_library_path(str(resolved_root))
+        except ValueError as exc:
+            raise LibraryScanError("library_unavailable") from exc
         try:
             children = sorted(resolved_root.iterdir(), key=lambda item: item.name.casefold())
         except OSError as exc:
@@ -290,6 +296,10 @@ def scan_library_roots(roots: list[dict[str, str]]) -> dict[str, dict[str, Any]]
                     candidate = current / name
                     try:
                         measured_relative, size = _measure_file(candidate, resolved_root)
+                    except LibraryScanError as exc:
+                        if str(exc) == "skip_file":
+                            continue
+                        raise
                     except OSError as exc:
                         raise LibraryScanError("library_unreadable") from exc
                     if size < 0:
@@ -310,7 +320,9 @@ def scan_library_roots(roots: list[dict[str, str]]) -> dict[str, dict[str, Any]]
                 raise LibraryScanError("scan_entry_limit")
             try:
                 measured_relative, size = _measure_file(loose, resolved_root)
-            except LibraryScanError:
+            except LibraryScanError as exc:
+                if str(exc) == "skip_file":
+                    continue
                 raise
             except OSError as exc:
                 raise LibraryScanError("library_unreadable") from exc
@@ -458,12 +470,40 @@ def save_library_roots(db: Session, roots: list[dict[str, Any]]) -> dict[str, An
         value.pop("library_bytes", None)
         value.pop("trailer_count", None)
         value.pop("trailer_bytes", None)
+    else:
+        _rewrite_snapshot_library_metadata(db, previous, normalized)
     if row:
         row.value = value
     else:
         db.add(Setting(key=SETTING_KEY, value=value, secret=False))
     db.commit()
     return public_library_settings(db)
+
+
+def _rewrite_snapshot_library_metadata(
+    db: Session,
+    previous: list[dict[str, str]],
+    current: list[dict[str, str]],
+) -> None:
+    renamed = {
+        old["name"]: (new["name"], new["kind"])
+        for old in previous
+        for new in current
+        if old["id"] == new["id"] and (old["name"] != new["name"] or old["kind"] != new["kind"])
+    }
+    if not renamed:
+        return
+    snapshot = db.get(MediaLibrarySnapshot, SNAPSHOT_ID)
+    if snapshot is None:
+        return
+    snapshot.titles = {
+        key: (
+            {**title, "library": renamed[title["library"]][0], "kind": renamed[title["library"]][1]}
+            if isinstance(title, dict) and title.get("library") in renamed
+            else title
+        )
+        for key, title in snapshot.titles.items()
+    }
 
 
 def _parse_time(value: object) -> datetime | None:

@@ -22,7 +22,7 @@ def test_docker_client_is_closed_when_inventory_collection_fails(monkeypatch: Mo
     client.containers.list.side_effect = DockerException("daemon unavailable")
     monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
     collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
-    assert collector._docker_containers() == []
+    assert collector._docker_containers() is None
     client.close.assert_called_once()
 
 
@@ -33,7 +33,7 @@ def test_docker_transport_failure_during_list_is_contained_and_closes_client(
     client.containers.list.side_effect = requests.exceptions.ReadTimeout("socket stalled")
     monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
     collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
-    assert collector._docker_containers() == []
+    assert collector._docker_containers() is None
     client.close.assert_called_once()
 
 
@@ -57,10 +57,34 @@ def test_container_stats_timeout_degrades_only_that_container(monkeypatch: Monke
     ]
     monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
     collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
-    result = {item["container_id"]: item for item in collector._docker_containers()}
+    collected = collector._docker_containers()
+    assert collected is not None
+    result = {item["container_id"]: item for item in collected}
     assert set(result) == {"stalled", "healthy"}
     assert result["stalled"]["memory_bytes"] is None
     assert result["healthy"]["memory_bytes"] == 2048
+    client.close.assert_called_once()
+
+
+def test_container_inspect_error_keeps_the_rest_of_the_inventory(monkeypatch: MonkeyPatch) -> None:
+    healthy = Mock()
+    healthy.short_id = "healthy"
+    healthy.name = "healthy"
+    healthy.status = "exited"
+    healthy.attrs = {"State": {"Running": False, "Status": "exited"}, "Config": {}}
+
+    class BrokenContainer:
+        @property
+        def attrs(self) -> dict[str, object]:
+            raise DockerException("gone")
+
+    client = Mock()
+    client.containers.list.return_value = [BrokenContainer(), healthy]
+    monkeypatch.setattr("serversense.services.collectors.docker.DockerClient", lambda **_: client)
+    collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
+    collected = collector._docker_containers()
+    assert collected is not None
+    assert [item["container_id"] for item in collected] == ["healthy"]
     client.close.assert_called_once()
 
 
@@ -402,6 +426,21 @@ def test_unraid_metadata_is_a_safe_fallback_when_smart_is_unavailable() -> None:
     )
     assert result["temperature_c"] == 37
     assert result["smart_status"] == "healthy"
+    assert result["total_bytes"] == 1000 * 1024
+    filesystem = collector._normalize_disk(
+        {
+            "name": "disk1",
+            "id": "serial-one",
+            "size": "1000",
+            "fsSize": "900",
+            "fsFree": "250",
+            "status": "DISK_OK",
+            "temp": "37",
+        },
+        datetime.now(UTC),
+    )
+    assert filesystem["total_bytes"] == 900 * 1024
+    assert filesystem["used_bytes"] == 650 * 1024
 
 
 def test_fast_unraid_collection_skips_smart_inventory(

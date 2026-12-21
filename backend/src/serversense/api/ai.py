@@ -115,11 +115,25 @@ def _history(
         if len(row.content) <= remaining:
             selected.append(row)
             characters += len(row.content)
-    return [
-        {"role": row.role, "content": row.content}
-        for row in reversed(selected)
-        if row.role in {"user", "assistant"}
-    ]
+            continue
+        if not selected:
+            selected.append(row)
+        break
+    history: list[dict[str, str]] = []
+    remaining = min(character_limit, HISTORY_CHARACTER_LIMIT)
+    for row in reversed(selected):
+        if row.role not in {"user", "assistant"}:
+            continue
+        content = row.content
+        if len(content) > remaining:
+            content = content[:remaining]
+        if not content:
+            break
+        history.append({"role": row.role, "content": content})
+        remaining -= len(content)
+        if remaining <= 0:
+            break
+    return history
 
 
 def _recent_references(db: Session, conversation: AIConversation | None) -> dict[str, Any]:
@@ -555,6 +569,9 @@ def retry_job(
         raise HTTPException(409, "This request has already been retried")
     config = read_ai_config(db, include_secret=True)
     _require_queue_capacity(db, config)
+    snapshot = dict(original.context_snapshot or {})
+    history = snapshot.get("history")
+    references = snapshot.get("references")
     retried = create_job(
         db,
         user.id,
@@ -562,8 +579,8 @@ def retry_job(
         message,
         cast(Intent, original.intent),
         config,
-        _history(db, conversation, int(config.get("max_context_chars", 30_000)) // 3),
-        _recent_references(db, conversation),
+        list(history) if isinstance(history, list) else [],
+        dict(references) if isinstance(references, dict) else {},
     )
     return public_job(retried, queue_position(db, retried))
 
