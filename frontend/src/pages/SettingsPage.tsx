@@ -1,5 +1,5 @@
 import { nonCredentialInput } from "../autofill";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -177,6 +177,8 @@ export default function SettingsPage() {
   const [picker, setPicker] = useState<DirectoryListing>();
   const [pickerError, setPickerError] = useState("");
   const [pickerLoading, setPickerLoading] = useState(false);
+  const pickerRequestRef = useRef(0);
+  const pickerPanelRef = useRef<HTMLDivElement>(null);
   const { actions, runAction } = useActionStatus();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
@@ -225,6 +227,12 @@ export default function SettingsPage() {
     window.addEventListener("hashchange", updateSection);
     return () => window.removeEventListener("hashchange", updateSection);
   }, []);
+
+  useEffect(() => {
+    if (pickerIndex === null) return;
+    pickerPanelRef.current?.scrollIntoView?.({ block: "nearest" });
+    pickerPanelRef.current?.focus();
+  }, [pickerIndex, picker, pickerError]);
 
   if (loadState !== "ready" || !config || !alerts || !general || !integrations || !libraries) {
     return (
@@ -359,18 +367,29 @@ export default function SettingsPage() {
   const refreshIntegrations = async () => {
     setIntegrations(await api<IntegrationsConfig>("/api/integrations"));
   };
+  const closeLibraryPicker = () => {
+    pickerRequestRef.current += 1;
+    setPickerIndex(null);
+    setPicker(undefined);
+    setPickerError("");
+    setPickerLoading(false);
+  };
   const openLibraryPicker = async (index: number, path?: string) => {
+    const request = ++pickerRequestRef.current;
     setPickerIndex(index);
     setPickerError("");
     setPickerLoading(true);
     try {
       const query = path ? `?path=${encodeURIComponent(path)}` : "";
-      setPicker(await api<DirectoryListing>(`/api/settings/media-libraries/directories${query}`));
+      const listing = await api<DirectoryListing>(`/api/settings/media-libraries/directories${query}`);
+      if (request !== pickerRequestRef.current) return;
+      setPicker(listing);
     } catch (error) {
+      if (request !== pickerRequestRef.current) return;
       setPicker(undefined);
       setPickerError(error instanceof Error ? error.message : "Folders could not be listed.");
     } finally {
-      setPickerLoading(false);
+      if (request === pickerRequestRef.current) setPickerLoading(false);
     }
   };
   const saveMediaLibraries = async (event: FormEvent<HTMLFormElement>) => {
@@ -1135,14 +1154,31 @@ export default function SettingsPage() {
                             ),
                           )
                         }
-                        onClick={() => void openLibraryPicker(index, root.path || undefined)}
                         placeholder="/media/movies"
                         required
                       />
                     </label>
                   </div>
+                  <div className="form-actions">
+                    <button
+                      className="secondary"
+                      type="button"
+                      onClick={() => void openLibraryPicker(index, root.path || undefined)}
+                    >
+                      <Folder size={16} /> Browse
+                    </button>
+                  </div>
                   {pickerIndex === index && (
-                    <div className="library-picker" role="dialog" aria-label="Choose library folder">
+                    <div
+                      ref={pickerPanelRef}
+                      className="library-picker"
+                      role="dialog"
+                      aria-label="Choose library folder"
+                      tabIndex={-1}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") closeLibraryPicker();
+                      }}
+                    >
                       <div className="library-picker-bar">
                         <span>
                           <strong>Choose library folder</strong>
@@ -1151,32 +1187,53 @@ export default function SettingsPage() {
                         <button
                           className="secondary"
                           type="button"
-                          onClick={() => {
-                            setPickerIndex(null);
-                            setPicker(undefined);
-                            setPickerError("");
-                          }}
+                          onClick={closeLibraryPicker}
                         >
                           Close
                         </button>
                       </div>
                       {pickerLoading && <p className="muted">Loading folders…</p>}
-                      {pickerError && <p className="form-error" role="alert">{pickerError}</p>}
-                      {picker?.parent && (
-                        <button
-                          className="secondary"
-                          type="button"
-                          onClick={() => void openLibraryPicker(index, picker.parent ?? undefined)}
-                        >
-                          Up one folder
-                        </button>
+                      {pickerError && (
+                        <p className="form-error" role="alert">
+                          {pickerError}{" "}
+                          <button
+                            className="secondary"
+                            type="button"
+                            onClick={() => void openLibraryPicker(index)}
+                          >
+                            Available folders
+                          </button>
+                        </p>
                       )}
+                      <div className="form-actions">
+                        {picker?.path && (
+                          <button
+                            className="secondary"
+                            type="button"
+                            disabled={pickerLoading}
+                            onClick={() => void openLibraryPicker(index)}
+                          >
+                            Available folders
+                          </button>
+                        )}
+                        {picker?.parent && (
+                          <button
+                            className="secondary"
+                            type="button"
+                            disabled={pickerLoading}
+                            onClick={() => void openLibraryPicker(index, picker.parent ?? undefined)}
+                          >
+                            Up one folder
+                          </button>
+                        )}
+                      </div>
                       <div className="library-picker-list">
                         {(picker?.directories ?? []).map((directory) => (
                           <button
                             className="secondary"
                             type="button"
                             key={directory.path}
+                            disabled={pickerLoading}
                             onClick={() => void openLibraryPicker(index, directory.path)}
                           >
                             <Folder size={16} /> {directory.name}
@@ -1190,6 +1247,7 @@ export default function SettingsPage() {
                         <button
                           className="primary"
                           type="button"
+                          disabled={pickerLoading}
                           onClick={() => {
                             const chosen = picker.path;
                             if (!chosen) return;
@@ -1198,8 +1256,7 @@ export default function SettingsPage() {
                                 itemIndex === index ? { ...item, path: chosen } : item,
                               ),
                             );
-                            setPickerIndex(null);
-                            setPicker(undefined);
+                            closeLibraryPicker();
                           }}
                         >
                           Use this folder
@@ -1211,9 +1268,10 @@ export default function SettingsPage() {
                     <button
                       className="secondary danger"
                       type="button"
-                      onClick={() =>
-                        setLibraryDraft((current) => current.filter((_, itemIndex) => itemIndex !== index))
-                      }
+                      onClick={() => {
+                        closeLibraryPicker();
+                        setLibraryDraft((current) => current.filter((_, itemIndex) => itemIndex !== index));
+                      }}
                     >
                       <Trash2 size={16} /> Remove folder
                     </button>

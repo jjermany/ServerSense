@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import type { Alert } from "../types";
-import { Card, Empty, PageHeader } from "../components/UI";
+import { Card, Empty, PageHeader, StaleNotice } from "../components/UI";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import { useLiveQuery } from "../hooks/useLiveQuery";
@@ -23,7 +23,7 @@ const isActive = (alert: Alert) => alert.active !== false;
 
 export default function AlertsPage() {
   const { timeZone } = useTimeZone();
-  const { data, error, refresh, setData } = useLiveQuery<Alert[]>("/api/alerts");
+  const { data, error, stale, lastUpdatedAt, refresh, setData } = useLiveQuery<Alert[]>("/api/alerts");
   const rows = useMemo(() => data ?? [], [data]);
   const [pending, setPending] = useState<Set<number>>(() => new Set());
   const [actionError, setActionError] = useState("");
@@ -33,10 +33,10 @@ export default function AlertsPage() {
   const [acknowledgingAll, setAcknowledgingAll] = useState(false);
 
   useEffect(() => {
-    if (!dismissed) return;
+    if (!dismissed || pending.has(dismissed.id)) return;
     const timer = window.setTimeout(() => setDismissed(null), UNDO_DISMISS_MS);
     return () => window.clearTimeout(timer);
-  }, [dismissed]);
+  }, [dismissed, pending]);
 
   const counts = useMemo(
     () => ({
@@ -82,9 +82,9 @@ export default function AlertsPage() {
   const undoDismiss = async () => {
     const alert = dismissed;
     if (!alert) return;
-    setDismissed(null);
     await runAction(alert.id, async () => {
       await api(`/api/alerts/${alert.id}/restore`, { method: "POST" });
+      setDismissed(null);
       refresh();
     }, "Could not restore the alert. Please retry.");
   };
@@ -147,6 +147,7 @@ export default function AlertsPage() {
           {actionError}
         </div>
       )}
+      <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
       {dismissed && (
         <div className="alert-undo" role="status">
           <span>Alert dismissed: {dismissed.title}</span>

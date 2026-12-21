@@ -4,8 +4,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from serversense.models import Alert, DiskSample, DockerSample
-from serversense.services.snapshots import latest_inventory
+from serversense.models import Alert, DiskSample, DockerSample, Setting
+from serversense.services.snapshots import DOCKER_INVENTORY_KEY, latest_inventory
 from serversense.services.storage import current_storage_forecasts
 
 CONTAINER_STOPPED_GRACE_PERIOD = timedelta(minutes=10)
@@ -190,7 +190,7 @@ def evaluate_alerts(
             )
             if alert:
                 created.append(alert)
-        else:
+        elif disk.smart_status == "healthy":
             _resolve(db, f"smart-{disk.disk_id}", now)
         if disk.temperature_c is not None and disk.temperature_c >= temperature_threshold:
             alert = _upsert(
@@ -206,11 +206,24 @@ def evaluate_alerts(
                 created.append(alert)
         elif disk.temperature_c is not None:
             _resolve(db, f"temperature-{disk.disk_id}", now)
+    current_containers = latest_inventory(db, DockerSample)
     stopped_containers, recovered_containers = _container_grace_states(db)
     # A running sample resets the grace period and resolves the stopped alert; a
     # later stop must again last the full grace period before a new alert.
     for container_id in recovered_containers:
         _resolve(db, f"container-{container_id}", now)
+    inventory_known = db.get(Setting, DOCKER_INVENTORY_KEY) is not None or bool(current_containers)
+    if inventory_known:
+        current_ids = {container.container_id for container in current_containers}
+        for alert in db.scalars(
+            select(Alert).where(
+                Alert.alert_type == "container_stopped",
+                Alert.active.is_(True),
+            )
+        ):
+            container_id = str((alert.data or {}).get("container_id") or "")
+            if container_id and container_id not in current_ids:
+                _resolve(db, alert.fingerprint, now)
     for container in stopped_containers:
         alert = _upsert(
             db,

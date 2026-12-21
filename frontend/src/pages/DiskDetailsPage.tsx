@@ -30,6 +30,10 @@ export default function DiskDetailsPage() {
   if (error)
     return (
       <div className="page">
+        <Link className="back-link" to="/disks">
+          <ArrowLeft size={14} />
+          All disks
+        </Link>
         <div className="form-error" role="alert">
           {error}{" "}
           <button type="button" className="secondary" onClick={refresh}>
@@ -38,7 +42,18 @@ export default function DiskDetailsPage() {
         </div>
       </div>
     );
-  if (!disk) return <div className="page" />;
+  if (!disk)
+    return (
+      <div className="page">
+        <Link className="back-link" to="/disks">
+          <ArrowLeft size={14} />
+          All disks
+        </Link>
+        <PageHeader eyebrow="DISK INTELLIGENCE" title="Disk details">
+          <span className="muted">Loading disk details…</span>
+        </PageHeader>
+      </div>
+    );
   const allocated = disk.total_bytes
     ? (disk.used_bytes / disk.total_bytes) * 100
     : 0;

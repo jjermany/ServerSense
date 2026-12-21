@@ -39,6 +39,34 @@ def test_ai_history_is_recent_and_bounded() -> None:
         db.rollback()
 
 
+def test_ai_history_keeps_a_truncated_newest_turn() -> None:
+    with SessionLocal() as db:
+        conversation = AIConversation(title="Long answer")
+        db.add(conversation)
+        db.flush()
+        db.add(
+            AIMessage(
+                conversation_id=conversation.id,
+                timestamp=datetime.now(UTC),
+                role="user",
+                content=" earlier question",
+            )
+        )
+        db.add(
+            AIMessage(
+                conversation_id=conversation.id,
+                timestamp=datetime.now(UTC) + timedelta(seconds=1),
+                role="assistant",
+                content="x" * 12_000,
+            )
+        )
+        db.flush()
+        history = _history(db, conversation)
+        assert history[-1]["role"] == "assistant"
+        assert history[-1]["content"] == "x" * 10_000
+        db.rollback()
+
+
 async def test_ai_cancellation_is_scoped_to_the_authenticated_user() -> None:
     async def pending() -> None:
         await asyncio.Event().wait()

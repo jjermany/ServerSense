@@ -371,6 +371,12 @@ def test_disk_alerts_resolve_only_from_current_disk_measurements() -> None:
         assert created == {"smart-disk1", "temperature-disk1"}
 
         # A disk sample without a temperature reading cannot resolve the hot-disk alert.
+        db.add(disk(now - timedelta(minutes=7), None, "unknown"))
+        db.commit()
+        evaluate_alerts(db)
+        assert _alerts(db, "temperature-disk1")[0].active is True
+        assert _alerts(db, "smart-disk1")[0].active is True
+
         db.add(disk(now - timedelta(minutes=5), None, "healthy"))
         db.commit()
         evaluate_alerts(db)
@@ -381,6 +387,43 @@ def test_disk_alerts_resolve_only_from_current_disk_measurements() -> None:
         db.commit()
         evaluate_alerts(db)
         assert _alerts(db, "temperature-disk1")[0].active is False
+    finally:
+        db.close()
+        engine.dispose()  # type: ignore[attr-defined]
+
+
+def test_removed_container_resolves_stopped_alert_after_successful_inventory() -> None:
+    engine, db = _isolated_alert_db()
+    now = datetime.now(UTC)
+    try:
+        db.add_all(
+            [
+                _docker_sample(now - timedelta(minutes=11), "exited"),
+                _docker_sample(now, "exited"),
+            ]
+        )
+        db.commit()
+        created = evaluate_alerts(db)
+        assert [alert.fingerprint for alert in created] == ["container-appdata"]
+
+        later = now + timedelta(minutes=1)
+        db.add(
+            DockerSample(
+                timestamp=later,
+                container_id="other",
+                name="Other",
+                image="example/other:latest",
+                status="running",
+                health=None,
+                started_at=None,
+                cpu_percent=None,
+                memory_bytes=None,
+                restart_count=0,
+            )
+        )
+        db.commit()
+        evaluate_alerts(db)
+        assert _alerts(db, "container-appdata")[0].active is False
     finally:
         db.close()
         engine.dispose()  # type: ignore[attr-defined]
