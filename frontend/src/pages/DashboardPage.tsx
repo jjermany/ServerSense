@@ -79,6 +79,14 @@ export default function DashboardPage() {
     (a, b) => (b.temperature_c ?? 0) - (a.temperature_c ?? 0),
   )[0];
   const online = data.containers.filter((x) => x.status === "running").length;
+  const unhealthy = data.containers.filter(
+    (container) =>
+      container.status !== "running" ||
+      container.health === "unhealthy" ||
+      container.health === "starting",
+  ).length;
+  const remainingDays = data.storage.days_remaining;
+  const growth = data.storage.growth_bytes_per_day;
   const timeZone = data.timezone || configuredTimeZone;
   const currentHour = localHour(new Date(), timeZone);
   const dailyGrowth = data.storage.growth_bytes_per_day ?? 0;
@@ -121,13 +129,17 @@ export default function DashboardPage() {
         <Metric
           label="Estimated remaining"
           value={
-            data.storage.days_remaining
-              ? `~${Math.round(data.storage.days_remaining)} days`
-              : "Learning"
+            remainingDays != null
+              ? remainingDays <= 0
+                ? "0 days"
+                : `~${Math.round(remainingDays)} days`
+              : growth != null && growth <= 0
+                ? "Not filling"
+                : "Learning"
           }
           detail="30-day measured trend"
           tone={
-            data.storage.days_remaining && data.storage.days_remaining < 180
+            remainingDays != null && remainingDays < 180
               ? "warning"
               : "neutral"
           }
@@ -141,11 +153,13 @@ export default function DashboardPage() {
           label="Docker online"
           value={`${online} / ${data.containers.length}`}
           detail={
-            online === data.containers.length
-              ? "All containers healthy"
-              : "Attention required"
+            data.containers.length === 0
+              ? "No containers reported"
+              : unhealthy
+                ? "Attention required"
+                : "All containers healthy"
           }
-          tone={online < data.containers.length ? "warning" : "neutral"}
+          tone={unhealthy ? "warning" : "neutral"}
         />
       </div>
       <div className="metrics-grid three">

@@ -690,7 +690,10 @@ export default function SensePage() {
     void ask(field);
   };
   const conversationJobs = jobs.filter(
-    (job) => (!conversation || job.conversation_id === conversation) && !terminal.has(job.status),
+    (job) =>
+      conversation !== undefined &&
+      job.conversation_id === conversation &&
+      !terminal.has(job.status),
   );
   // Jobs arrive newest first. A retry reuses the original user message, so only
   // its newest attempt should remain actionable.
@@ -781,12 +784,12 @@ export default function SensePage() {
       )}
       <div className="sense-layout">
         <aside className="conversation-list">
-          <div className="conversation-list-header"><div className="conversation-heading"><span className="eyebrow">CONVERSATIONS</span></div><button className="history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory((value) => !value)}><span><span className="eyebrow">CONVERSATIONS</span><small>{conversation ? conversations.find((item) => item.id === conversation)?.title : "Start or open a chat"}</small></span><ChevronDown size={16} /></button><button onClick={startNewConversation}>New</button></div>
+          <div className="conversation-list-header"><div className="conversation-heading"><span className="eyebrow">CONVERSATIONS</span></div><button className="history-toggle" aria-expanded={showHistory} onClick={() => setShowHistory((value) => !value)}><span><span className="eyebrow">CONVERSATIONS</span><small>{conversation ? conversations.find((item) => item.id === conversation)?.title : "Start or open a chat"}</small></span><ChevronDown size={16} /></button><button onClick={startNewConversation} disabled={busy}>New</button></div>
           <div className={`conversation-list-body ${showHistory ? "open" : ""}`}>
             <label className="conversation-search"><Search size={14} /><input {...nonCredentialInput} aria-label="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search" /></label>
             {conversations.map((item) => (
               <div className="conversation-item" key={item.id}>
-                <button className={conversation === item.id ? "active" : ""} onClick={() => void openConversation(item.id)}>
+                <button className={conversation === item.id ? "active" : ""} disabled={busy} onClick={() => void openConversation(item.id)}>
                   <b>{item.title}</b><small>{formatDate(item.updated_at, timeZone)}</small>
                 </button>
                 <button className="conversation-edit" aria-label={`Rename conversation: ${item.title}`} onClick={() => void renameConversation(item)}><Pencil size={12} /></button>
@@ -848,7 +851,7 @@ export default function SensePage() {
                     </label>
                   </div>
                   <form {...nonCredentialInput} className="quick-telemetry" onSubmit={(event) => void askQuickTelemetry(event)}>
-                    <input {...nonCredentialInput} name="quick_message" placeholder="Ask a current telemetry question while SENSE AI works…" />
+                    <input {...nonCredentialInput} name="quick_message" aria-label="Ask a current telemetry question" placeholder="Ask a current telemetry question while SENSE AI works…" />
                     <button>Ask ServerSense</button>
                   </form>
                   {quickTelemetryError && <small className="quick-telemetry-error">{quickTelemetryError}</small>}
@@ -886,7 +889,7 @@ export default function SensePage() {
               {trailingFailures.slice(0, 3).map(failureCard)}
             </div>
           )}
-          <form {...nonCredentialInput} className="chat-input" onSubmit={submit}><input {...nonCredentialInput} name="message" placeholder="Ask about telemetry or request deeper analysis…" disabled={busy || followedJob !== undefined} />{busy ? <button type="button" className="stop" aria-label="Stop response" onClick={stop}><Square /></button> : followedJob ? <button type="button" className="stop" aria-label="Stop response" onClick={() => void cancelJob(followedJob)}><Square /></button> : <button aria-label="Send"><Send /></button>}</form>
+          <form {...nonCredentialInput} className="chat-input" onSubmit={submit}><input {...nonCredentialInput} name="message" aria-label="Ask SENSE" placeholder="Ask about telemetry or request deeper analysis…" disabled={busy || followedJob !== undefined} />{busy ? <button type="button" className="stop" aria-label="Stop response" onClick={stop}><Square /></button> : followedJob ? <button type="button" className="stop" aria-label="Stop response" onClick={() => void cancelJob(followedJob)}><Square /></button> : <button aria-label="Send"><Send /></button>}</form>
         </div>
       </div>
     </div>

@@ -550,7 +550,7 @@ describe("AI settings", () => {
     expect(screen.getByText(/Waiting for the first complete library scan/)).toBeVisible();
   });
 
-  it("opens a folder picker from the library path field", async () => {
+  it("opens a folder picker from the Browse button", async () => {
     window.history.replaceState(null, "", "#integrations");
     mockApi(aiConfig, (path) => {
       if (path === "/api/settings/media-libraries/directories") {
@@ -585,7 +585,7 @@ describe("AI settings", () => {
     render(<SettingsPage />);
     expect(await screen.findByRole("heading", { name: "Library folders" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
-    fireEvent.click(screen.getByLabelText("Container path"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
     fireEvent.click(await screen.findByRole("button", { name: "/mnt/user" }));
     fireEvent.click(await screen.findByRole("button", { name: "Movies" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use this folder" }));

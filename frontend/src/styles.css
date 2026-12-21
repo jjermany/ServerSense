@@ -1050,10 +1050,12 @@ button {
   font-size: var(--fs-xs);
 }
 .conversation-item {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+  align-items: start;
 }
 .conversation-item > button:first-child {
-  padding-right: 52px;
   width: 100%;
 }
 .conversation-item > button:first-child:hover,
@@ -1067,18 +1069,12 @@ button {
   color: var(--faint);
   display: flex;
   padding: 5px;
-  position: absolute;
-  right: 5px;
-  top: 8px;
 }
 .conversation-item .conversation-edit {
   align-items: center;
   color: var(--faint);
   display: flex;
   padding: 5px;
-  position: absolute;
-  right: 25px;
-  top: 8px;
 }
 .conversation-item .conversation-edit:hover {
   color: var(--accent-text);

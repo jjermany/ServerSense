@@ -83,8 +83,10 @@ export default function StoragePage() {
   if (
     showProjection &&
     forecast &&
-    preferred?.bytes_per_day &&
-    preferred.days_remaining &&
+    preferred?.bytes_per_day != null &&
+    preferred.bytes_per_day > 0 &&
+    preferred.days_remaining != null &&
+    preferred.days_remaining > 0 &&
     history.length
   ) {
     const horizon = Math.min(preferred.days_remaining, 180);
@@ -113,7 +115,18 @@ export default function StoragePage() {
           </span>
         )}
       </PageHeader>
-      {error && <div className="form-error">{error}</div>}
+      {error && (
+        <div className="form-error" role="alert">
+          {error}{" "}
+          <button type="button" className="secondary" onClick={() => {
+            historyQuery.refresh();
+            forecastQuery.refresh();
+            poolsQuery.refresh();
+          }}>
+            Retry
+          </button>
+        </div>
+      )}
       <StaleNotice {...staleness} />
       <div className="metrics-grid three">
         <Metric
@@ -124,7 +137,7 @@ export default function StoragePage() {
         <Metric
           label="30-day growth"
           value={
-            preferred?.bytes_per_day
+            preferred?.bytes_per_day != null
               ? `${formatBytes(preferred.bytes_per_day)}/day`
               : "Learning"
           }
@@ -133,8 +146,10 @@ export default function StoragePage() {
         <Metric
           label="Projected exhaustion"
           value={
-            preferred?.days_remaining
-              ? `~${Math.round(preferred.days_remaining)} days`
+            preferred?.days_remaining != null
+              ? preferred.days_remaining <= 0
+                ? "0 days"
+                : `~${Math.round(preferred.days_remaining)} days`
               : "Not projected"
           }
           detail={
@@ -278,7 +293,7 @@ export default function StoragePage() {
             <div>
               <span>Estimated remaining</span>
               <b>
-                {item.days_remaining
+                {item.days_remaining != null
                   ? `${Math.round(item.days_remaining)} days`
                   : "—"}
               </b>
