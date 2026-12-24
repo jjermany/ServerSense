@@ -819,9 +819,15 @@ async def chat_stream(
             return min(ceiling, detected)
 
         def plan_for(context_window: int, mode_tools: str) -> _Plan:
-            plan = _make_plan(config, context_window, reasoning_level, mode_tools, essential_size)
+            # Codex wraps the messages in its own prompt. Reserve that room here so
+            # history and tool results are trimmed to fit instead of being rejected.
+            overhead = codex.prompt_overhead_chars(question) if mode == "codex" else 0
+            plan = _make_plan(
+                config, context_window, reasoning_level, mode_tools, essential_size + overhead
+            )
             if plan is None:
                 raise _context_limit_error(mode, str(provider), model, context_window)
+            plan.budget -= overhead
             return plan
 
         plan = plan_for(configure_mode(), tool_mode)

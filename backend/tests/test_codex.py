@@ -148,6 +148,36 @@ async def test_codex_reuses_sense_tools_and_bounded_history(
     assert "cpu_percent" in second["input"][0]["text"]
 
 
+async def test_codex_large_tool_result_and_history_are_trimmed_to_fit(
+    fake_codex: type[FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_codex.events = [
+        {
+            "id": "tool-request",
+            "method": "item/tool/call",
+            "params": {"tool": "get_server_overview", "callId": "call-test", "arguments": {}},
+        },
+        {"method": "item/agentMessage/delta", "params": {"delta": "Summarized."}},
+        {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+    ]
+    monkeypatch.setattr(
+        "serversense.services.ai.execute_tool",
+        lambda db, name, arguments: {"rows": "r" * 60_000},
+    )
+    history = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": "h" * 4000}
+        for index in range(12)
+    ]
+    with SessionLocal() as db:
+        answer, used, _ = await chat(db, "What changed this week? " + "q" * 1500, CONFIG, history)
+    assert answer == "Summarized."
+    assert used == ["get_server_overview"]
+    second = next(
+        params for method, params in fake_codex.instances[1].calls if method == "turn/start"
+    )
+    assert "Tool result truncated" in second["input"][0]["text"]
+
+
 @pytest.mark.parametrize(
     "event,match",
     [

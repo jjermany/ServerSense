@@ -149,6 +149,8 @@ Ordinary SENSE prompts and configuration inputs opt out of credential autofill u
 
 Interactive reasoning uses the unified per-model `reasoning_effort`/`fallback_reasoning_effort` setting; Codex maps it to low, medium (default), or high, and older saved Codex efforts migrate on read. Snapshot the effective reasoning choice with each durable job; existing queued jobs without the option retain low Codex effort and the model default elsewhere. Background Codex explanations remain low effort. SENSE allows six managed tool calls per job and may investigate missing evidence with relevant allowlisted read-only tools within its managed shared tool-call, context, and runtime budgets; it has no command or server-mutation access.
 
+- Subtract the Codex prompt wrapper, repeated request and safety margin (`codex.prompt_overhead_chars`) from the interactive message budget, so long history and large tool results are trimmed to fit rather than rejected by the Codex size check.
+
 - SENSE completion notifications require the managed 30-second background threshold. Visible answers automatically dismiss their matching unread notifications; browser popups are suppressed while SENSE is visible.
 
 - Send an SSE comment keep-alive on the SENSE job stream during silence so idle connections are not dropped, and tell the user after a cancel that the model server may take up to a minute to stop.
