@@ -172,7 +172,7 @@ def test_folder_list_is_bounded_with_a_remainder(
 ) -> None:
     monkeypatch.setattr(share_usage, "MAX_FOLDERS_PER_SHARE", 3)
     for index in range(6):
-        _write(tmp_path / "Movies" / f"Title {index}" / "file.mkv", 100 * (index + 1))
+        _write(tmp_path / "Movies" / f"Title {index}" / "file.mkv", 8192 * (index + 1))
     movies = _share(scan_storage(tmp_path), "Movies")
     assert movies["folder_count"] == 6
     assert [item["name"] for item in movies["folders"]] == [
