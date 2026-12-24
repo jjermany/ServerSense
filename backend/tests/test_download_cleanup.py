@@ -675,6 +675,30 @@ def test_command_requires_fresh_safe_and_unchanged_downloads(world: World) -> No
     assert again == {"commands": [], "skipped": 1}
 
 
+def test_large_selection_becomes_several_commands(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in range(1, 6):
+        world.movie(number, f"Film.{number}", 9000 + number, 20_000 + number)
+    result = world.scan()
+    ids = [item["id"] for item in result["items"]]
+
+    def commands() -> list[dict[str, Any]]:
+        return build_commands(world.db, _data(result), datetime.now(UTC), "/mnt", ids)["commands"]
+
+    assert [command["count"] for command in commands()] == [5]
+    monkeypatch.setattr(download_cleanup, "MAX_COMMAND_ITEMS", 2)
+    built = commands()
+    assert [command["count"] for command in built] == [2, 2, 1]
+    # Every download is in exactly one command, and each command stands alone.
+    text = "".join(command["command"] for command in built)
+    for number in range(1, 6):
+        assert text.count(f"complete/movies/Film.{number}'") == 1
+    assert all(command["command"].endswith("main\nSERVERSENSE_END\n") for command in built)
+    monkeypatch.setattr(download_cleanup, "MAX_COMMAND_CHARS", 1)
+    assert [command["count"] for command in commands()] == [1] * 5
+
+
 def test_command_never_contains_the_password(world: World) -> None:
     config = {
         "url": "http://qb:1",

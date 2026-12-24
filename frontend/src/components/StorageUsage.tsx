@@ -255,6 +255,8 @@ export default function StorageUsage() {
   const off = usage?.status === "not_configured";
   const running = usage?.scan_running_or_queued;
   return (
+    <>
+    {usage && !off && hasResults(usage) && <DownloadCleanup />}
     <section className="usage-section" aria-labelledby="usage-heading">
       <div className="section-heading">
         <span className="eyebrow">SHARE BREAKDOWN</span>
@@ -290,7 +292,6 @@ export default function StorageUsage() {
           {hasResults(usage) ? (
             <>
               {running && <p className="muted" role="status">A new scan is running or queued. These are the previous results.</p>}
-              <DownloadCleanup />
               <UsageResults usage={usage} />
             </>
           ) : (running || !usage.failure) && (
@@ -304,5 +305,6 @@ export default function StorageUsage() {
         </>
       )}
     </section>
+    </>
   );
 }

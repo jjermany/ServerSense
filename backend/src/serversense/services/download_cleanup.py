@@ -56,7 +56,9 @@ MAX_LINK_NAMES = 200_000
 MAX_FILES_PER_ITEM = 5_000
 MAX_ITEM_FILES = 500_000
 MAX_STORED_ITEMS = 3_000
-MAX_COMMAND_ITEMS = 250
+# A larger selection becomes several commands, so each stays small enough to paste.
+MAX_COMMAND_ITEMS = 500
+MAX_COMMAND_CHARS = 150_000
 MAX_COMMAND_SCAN_AGE = timedelta(hours=48)
 _VIDEO = frozenset(
     {".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"}
@@ -1316,16 +1318,35 @@ SERVERSENSE_END
 """
 
 
-def _script(items: list[dict[str, Any]], client: Integration | None, leftover: bool = False) -> str:
-    lines = []
+def _line(item: dict[str, Any], leftover: bool = False) -> str:
+    values = [f"/mnt/user/{item['path']}", "|".join(item["hashes"]) or "-"]
+    values.append(f"{int(item['file_count'])}:{int(item['apparent_bytes'])}")
+    for path, size in item["library"]:
+        values += [f"/mnt/user/{path}", str(int(size))]
+    if leftover:
+        values.append("LEFTOVER")
+    return '  "$1" ' + " ".join(_quote(value) for value in values)
+
+
+def _batches(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    batches: list[list[dict[str, Any]]] = []
+    length = 0
     for item in items:
-        values = [f"/mnt/user/{item['path']}", "|".join(item["hashes"]) or "-"]
-        values.append(f"{int(item['file_count'])}:{int(item['apparent_bytes'])}")
-        for path, size in item["library"]:
-            values += [f"/mnt/user/{path}", str(int(size))]
-        if leftover:
-            values.append("LEFTOVER")
-        lines.append('  "$1" ' + " ".join(_quote(value) for value in values))
+        size = len(_line(item))
+        if (
+            not batches
+            or len(batches[-1]) >= MAX_COMMAND_ITEMS
+            or length + size > MAX_COMMAND_CHARS
+        ):
+            batches.append([])
+            length = 0
+        batches[-1].append(item)
+        length += size
+    return batches
+
+
+def _script(items: list[dict[str, Any]], client: Integration | None, leftover: bool = False) -> str:
+    lines = [_line(item, leftover) for item in items]
     body = "items() {\n" + "\n".join(lines) + "\n}\n"
     script = _SCRIPT_HEAD + body + _SCRIPT_REVIEW.replace("__COUNT__", str(len(items)))
     script = script.replace("__NOTICE__", _NOTICES[leftover])
@@ -1390,6 +1411,7 @@ def build_commands(
                 rows, clients[key] if isinstance(key, int) else None, leftover=key == "leftover"
             ),
         }
-        for key, rows in groups.items()
+        for key, chunk in groups.items()
+        for rows in _batches(chunk)
     ]
     return {"commands": commands, "skipped": skipped}

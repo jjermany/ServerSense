@@ -89,6 +89,8 @@ const mockCleanup = (command: () => Promise<unknown>, extra: object = {}) =>
     if (path === "/api/storage/forecast") return Promise.resolve(forecast);
     return Promise.resolve([]);
   });
+const selection = () =>
+  [...document.querySelectorAll<HTMLElement>(".cleanup-bar [role=status]")].find((node) => !node.closest("[hidden]"))!;
 const mockUsage = (usage: () => Promise<unknown>) =>
   vi.mocked(api).mockImplementation((path: string) => {
     if (path === "/api/storage/usage") return usage();
@@ -277,7 +279,7 @@ describe("storage live telemetry", () => {
     const create = screen.getByRole("button", { name: "Create delete command" });
     expect(create).toBeDisabled();
     expect(screen.getByText("Plex is not connected.")).toBeVisible();
-    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
 
     fireEvent.click(screen.getByRole("checkbox", { name: /Other\.Release/ }));
     fireEvent.click(create);
@@ -288,10 +290,11 @@ describe("storage live telemetry", () => {
     });
     expect(screen.getByRole("textbox")).toHaveValue("bash safe");
     expect(screen.getByText(/1 download left out/)).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "Select all 2" })).toBePartiallyChecked();
 
     // A command must never stay on screen beside a different selection.
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    expect(screen.getByText("2 downloads selected, 70 B")).toBeVisible();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+    expect(selection()).toHaveTextContent("70 B in 2 downloads selected");
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
@@ -307,12 +310,13 @@ describe("storage live telemetry", () => {
     });
     renderPage();
     await act(async () => undefined);
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    const leftover = screen.getByRole("checkbox", { name: /Show\.S08.*Last changed 12 days/ });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+    fireEvent.click(screen.getByRole("button", { name: /Leftovers/ }));
+    const leftover = screen.getByRole("checkbox", { name: /Show\.S08.*Unchanged 12 days/ });
     expect(leftover).not.toBeChecked();
-    expect(screen.getAllByRole("button", { name: "Select all" })).toHaveLength(1);
+    expect(screen.queryByRole("checkbox", { name: /Select all/ })).toBeNull();
     fireEvent.click(leftover);
-    fireEvent.click(screen.getAllByRole("button", { name: "Create delete command" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Create delete command" }));
     await act(async () => undefined);
     expect(api).toHaveBeenCalledWith("/api/storage/downloads/command", {
       method: "POST",
@@ -320,13 +324,50 @@ describe("storage live telemetry", () => {
     });
     expect(screen.getByText("These may be your only copies.")).toBeVisible();
     expect(screen.getByRole("textbox")).toHaveValue("bash leftover");
+    // Coming back finds the other list's selection untouched.
+    fireEvent.click(screen.getByRole("button", { name: /Safe to remove/ }));
+    expect(selection()).toHaveTextContent("2 downloads selected");
+  });
+
+  it("selects every safe download at once and shows a split command in parts", async () => {
+    const many = Array.from({ length: 700 }, (_, index) => ({
+      ...item, id: index.toString(16).padStart(20, "0"), name: `Film.${index}.Release`, reclaimable_bytes: 1,
+    }));
+    const part = { kind: "qbittorrent", bytes: 1 };
+    mockCleanup(() => Promise.resolve({
+      commands: [{ ...part, count: 500, command: "one" }, { ...part, count: 200, command: "two" }], skipped: 0,
+    }), { safe: { count: 700, bytes: 700 }, safe_items: many });
+    renderPage();
+    await act(async () => undefined);
+    fireEvent.click(screen.getByLabelText("Select all 700"));
+    expect(selection()).toHaveTextContent("700 downloads selected");
+    fireEvent.click(screen.getByText("Create delete command"));
+    await act(async () => undefined);
+    const call = vi.mocked(api).mock.calls.find(([path]) => path === "/api/storage/downloads/command");
+    expect(JSON.parse(String(call?.[1]?.body)).ids).toHaveLength(700);
+    expect(screen.getByText(/part 2 of 2/)).toBeVisible();
+  });
+
+  it("selects only what matches the filter and keeps earlier choices", async () => {
+    mockCleanup(() => Promise.resolve({ commands: [], skipped: 0 }));
+    renderPage();
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Movie\.2020/ }));
+    const filter = screen.getByRole("searchbox");
+    fireEvent.change(filter, { target: { value: "other release" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 1 matching" }));
+    expect(selection()).toHaveTextContent("70 B in 2 downloads selected, 1 hidden by the filter");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 1 matching" }));
+    expect(selection()).toHaveTextContent("40 B in 1 download selected, 1 hidden");
+    fireEvent.change(filter, { target: { value: "zzz" } });
+    expect(screen.getByText("No download matches “zzz”.")).toBeVisible();
   });
 
   it("explains why a delete command could not be created", async () => {
     mockCleanup(() => Promise.reject(new Error("Run Scan now first")));
     renderPage();
     await act(async () => undefined);
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
     fireEvent.click(screen.getByRole("button", { name: "Create delete command" }));
     await act(async () => undefined);
     expect(screen.getByRole("alert")).toHaveTextContent("Run Scan now first");

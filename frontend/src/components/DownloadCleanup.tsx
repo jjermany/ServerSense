@@ -1,35 +1,80 @@
-import { useRef, useState } from "react";
-import { Copy, LoaderCircle, TerminalSquare } from "lucide-react";
+import { memo, useRef, useState } from "react";
+import { Copy, LoaderCircle, Search, TerminalSquare } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, formatBytes } from "../api";
+import { nonCredentialInput } from "../autofill";
 import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
 import type { DownloadCleanup as Cleanup, DownloadCommands, DownloadItem } from "../types";
 import { Card, Empty, StaleNotice } from "./UI";
 
-const INITIAL_ITEMS = 20;
-const MAX_SELECTED = 250;
+type Group = "safe" | "leftover" | "review";
+const GROUPS: { key: Group; label: string }[] = [
+  { key: "safe", label: "Safe to remove" },
+  { key: "leftover", label: "Leftovers" },
+  { key: "review", label: "Not proven safe" },
+];
 const COMMAND_LABELS = {
-  qbittorrent: "Command for downloads in qBittorrent",
-  files: "Command for downloads not in qBittorrent",
-  leftovers: "Command for leftovers",
+  qbittorrent: "Downloads in qBittorrent",
+  files: "Downloads not in qBittorrent",
+  leftovers: "Leftovers",
 };
-const downloads = (value: number) => `${value.toLocaleString()} download${value === 1 ? "" : "s"}`;
+const NONE = { count: 0, bytes: 0 };
+const plural = (value: number, noun: string) =>
+  `${value.toLocaleString()} ${noun}${value === 1 ? "" : "s"}`;
+const downloads = (value: number) => plural(value, "download");
 
-function details(item: DownloadItem) {
+/** What helps someone recognize a download and judge its age. */
+function facts(item: DownloadItem) {
+  if (item.in_qbittorrent) {
+    return [
+      item.seeding_days === null ? "" : `Seeded ${plural(item.seeding_days, "day")}`,
+      item.ratio === null ? "" : `Ratio ${item.ratio}`,
+    ].filter(Boolean);
+  }
   return [
-    item.titles.join(", "),
-    item.in_qbittorrent ? "" : "Not in qBittorrent",
-    !item.in_qbittorrent && item.unchanged_days !== undefined ? `Last changed ${item.unchanged_days} day${item.unchanged_days === 1 ? "" : "s"} before the scan` : "",
-    item.seeding_days === null ? "" : `Seeded ${item.seeding_days.toLocaleString()} days`,
-    item.ratio === null ? "" : `Ratio ${item.ratio}`,
-    `${item.file_count.toLocaleString()} file${item.file_count === 1 ? "" : "s"}`,
-  ].filter(Boolean).join(" · ");
+    "Not in qBittorrent",
+    item.unchanged_days === undefined ? "" : `Unchanged ${plural(item.unchanged_days, "day")}`,
+  ].filter(Boolean);
 }
 
-function CommandBox({ command }: { command: DownloadCommands["commands"][number] }) {
+function ItemText({ item, reasons = false }: { item: DownloadItem; reasons?: boolean }) {
+  return (
+    <>
+      <span className="cleanup-name">
+        {item.name}
+        {item.titles.length > 0 && <small>{item.titles.join(", ")}</small>}
+        {reasons && item.reasons.map((reason) => <small key={reason}>{reason}</small>)}
+      </span>
+      <span className="cleanup-facts">
+        {facts(item).map((fact) => <span key={fact}>{fact}</span>)}
+      </span>
+      <b>{formatBytes(item.reclaimable_bytes)}</b>
+    </>
+  );
+}
+
+const PickerRow = memo(function PickerRow({ item, checked, disabled, onToggle }: {
+  item: DownloadItem;
+  checked: boolean;
+  disabled: boolean;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <li>
+      <label className="cleanup-row">
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onToggle(item.id)} />
+        <ItemText item={item} />
+      </label>
+    </li>
+  );
+});
+
+function CommandBox({ command, part }: {
+  command: DownloadCommands["commands"][number];
+  part: string;
+}) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState("");
-  const label = COMMAND_LABELS[command.kind];
   const copy = async () => {
     try {
       // Browsers only offer the clipboard API over HTTPS; most installs use plain HTTP.
@@ -38,24 +83,62 @@ function CommandBox({ command }: { command: DownloadCommands["commands"][number]
         field.current?.select();
         if (!document.execCommand("copy")) throw new Error("copy");
       }
-      setMessage("Copied.");
+      setMessage("Copied");
     } catch {
       field.current?.select();
-      setMessage("Press Ctrl+C or Command+C to copy the selected command.");
+      setMessage("Press Ctrl+C or Command+C to copy the selected command");
     }
   };
   return (
     <div className="cleanup-command">
-      <label>
-        {label} ({downloads(command.count)}, {formatBytes(command.bytes)})
-        <textarea ref={field} readOnly rows={7} spellCheck={false} value={command.command} />
-      </label>
-      <div className="cleanup-actions">
+      <div className="cleanup-command-head">
+        <span>
+          <b>{COMMAND_LABELS[command.kind]}{part}</b>
+          <small>{downloads(command.count)}, {formatBytes(command.bytes)}</small>
+        </span>
+        <span className="cleanup-copied" role="status">{message}</span>
         <button type="button" className="secondary" onClick={() => void copy()}>
           <Copy size={16} aria-hidden="true" /> Copy command
         </button>
-        <span role="status">{message}</span>
       </div>
+      <textarea
+        ref={field}
+        readOnly
+        rows={4}
+        spellCheck={false}
+        aria-label={`Command: ${COMMAND_LABELS[command.kind]}${part}`}
+        value={command.command}
+      />
+    </div>
+  );
+}
+
+function CommandSteps({ result, leftovers }: { result: DownloadCommands; leftovers: boolean }) {
+  const { commands, skipped } = result;
+  const parts = (kind: string) => commands.filter((command) => command.kind === kind);
+  return (
+    <div className="cleanup-result">
+      {skipped > 0 && (
+        <p className="cleanup-warning">
+          {downloads(skipped)} left out because qBittorrent changed since the scan. Run Scan now to check again.
+        </p>
+      )}
+      {commands.length > 0 && (
+        <>
+          <ol>
+            <li>Copy the command and paste it into the Unraid terminal.</li>
+            <li>Read the list it prints. It checks every download again and skips anything that changed.</li>
+            <li>Type DELETE to remove them, or anything else to stop. Deleted downloads cannot be recovered.</li>
+          </ol>
+          {leftovers && <p className="cleanup-warning">These may be your only copies.</p>}
+          {commands.length > 1 && <p>There are {commands.length} commands. Let each one finish before you paste the next.</p>}
+          {commands.map((command, index) => {
+            const same = parts(command.kind);
+            const part = same.length > 1 ? `, part ${same.indexOf(command) + 1} of ${same.length}` : "";
+            return <CommandBox key={index} command={command} part={part} />;
+          })}
+        </>
+      )}
     </div>
   );
 }
@@ -65,19 +148,37 @@ function DownloadPicker({ items, label, leftovers = false }: {
   label: string;
   leftovers?: boolean;
 }) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const [showAll, setShowAll] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<DownloadCommands & { key: string }>();
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = words.length === 0 ? items : items.filter((item) => {
+    // Release names use dots where people type spaces, so each word is matched on its own.
+    const text = `${item.name} ${item.titles.join(" ")}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
   // A refresh can withdraw a download, so only items still listed count.
-  const chosen = items.filter((item) => selected.includes(item.id));
+  const chosen = items.filter((item) => selected.has(item.id));
   const chosenKey = chosen.map((item) => item.id).join(",");
   const chosenBytes = chosen.reduce((sum, item) => sum + item.reclaimable_bytes, 0);
-  const commands = result?.key === chosenKey ? result : undefined;
-  const choose = (ids: string[]) => {
-    setSelected(ids);
+  const shownChosen = shown.filter((item) => selected.has(item.id)).length;
+  const hiddenChosen = chosen.length - shownChosen;
+  const allShown = shown.length > 0 && shownChosen === shown.length;
+  const [toggle] = useState(() => (id: string) => {
     setError("");
+    setSelected((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  });
+  const toggleShown = () => {
+    setError("");
+    const next = new Set(chosen.map((item) => item.id));
+    shown.forEach((item) => (allShown ? next.delete(item.id) : next.add(item.id)));
+    setSelected(next);
   };
   const create = async () => {
     setCreating(true);
@@ -97,154 +198,184 @@ function DownloadPicker({ items, label, leftovers = false }: {
   };
   return (
     <>
-      <div className="cleanup-actions">
-        {!leftovers && (
-        <button
-          type="button"
-          className="secondary"
-          disabled={creating}
-          onClick={() => choose(items.slice(0, MAX_SELECTED).map((item) => item.id))}
-        >
-          {items.length > MAX_SELECTED ? `Select largest ${MAX_SELECTED}` : "Select all"}
-        </button>
-        )}
-        <button type="button" className="secondary" disabled={creating || !chosen.length} onClick={() => choose([])}>
-          Clear
-        </button>
-        <span role="status">
-          {chosen.length > 0 ? `${downloads(chosen.length)} selected, ${formatBytes(chosenBytes)}` : "Nothing selected"}
-        </span>
-      </div>
-      <ul className="usage-list cleanup-list" aria-label={label}>
-        {(showAll ? items : items.slice(0, INITIAL_ITEMS)).map((item) => {
-          const checked = selected.includes(item.id);
-          return (
-            <li key={item.id}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={creating || (!checked && chosen.length >= MAX_SELECTED)}
-                  onChange={() => choose(checked
-                    ? selected.filter((id) => id !== item.id)
-                    : [...selected, item.id])}
-                />
-                <span>{item.name}<small>{details(item)}</small></span>
-              </label>
-              <b>{formatBytes(item.reclaimable_bytes)}</b>
-            </li>
-          );
-        })}
-      </ul>
-      {items.length > INITIAL_ITEMS && (
-        <button type="button" className="secondary usage-toggle" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-          {showAll ? `Show first ${INITIAL_ITEMS}` : `Show all ${items.length}`}
-        </button>
-      )}
-      <div className="cleanup-actions">
-        <button type="button" className="primary" disabled={creating || !chosen.length} onClick={() => void create()}>
-          {creating
-            ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
-            : <TerminalSquare size={16} aria-hidden="true" />}
-          {creating ? "Checking qBittorrent…" : "Create delete command"}
-        </button>
+      <div className="cleanup-list">
+        <div className="cleanup-list-head">
+          {leftovers ? <span>Choose one at a time</span> : (
+            <label>
+              <input
+                type="checkbox"
+                checked={allShown}
+                disabled={creating || shown.length === 0}
+                ref={(node) => {
+                  if (node) node.indeterminate = shownChosen > 0 && !allShown;
+                }}
+                onChange={toggleShown}
+              />
+              {words.length > 0 ? `Select ${shown.length.toLocaleString()} matching` : `Select all ${items.length.toLocaleString()}`}
+            </label>
+          )}
+          <span className="cleanup-filter">
+            <Search size={16} aria-hidden="true" />
+            <input
+              {...nonCredentialInput}
+              type="search"
+              aria-label={`Filter ${label.toLowerCase()}`}
+              placeholder="Filter by name"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          </span>
+        </div>
+        {shown.length > 0 ? (
+          <ul aria-label={label} tabIndex={0}>
+            {shown.map((item) => (
+              <PickerRow
+                key={item.id}
+                item={item}
+                checked={selected.has(item.id)}
+                disabled={creating}
+                onToggle={toggle}
+              />
+            ))}
+          </ul>
+        ) : <Empty>No download matches “{filter.trim()}”.</Empty>}
+        <div className="cleanup-bar">
+          <span role="status">
+            {chosen.length > 0
+              ? <><b>{formatBytes(chosenBytes)}</b> in {downloads(chosen.length)} selected{hiddenChosen > 0 && `, ${hiddenChosen.toLocaleString()} hidden by the filter`}</>
+              : "Nothing selected"}
+          </span>
+          {chosen.length > 0 && (
+            <button type="button" className="secondary" disabled={creating} onClick={() => setSelected(new Set())}>
+              Clear
+            </button>
+          )}
+          <button type="button" className="primary" disabled={creating || !chosen.length} onClick={() => void create()}>
+            {creating
+              ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
+              : <TerminalSquare size={16} aria-hidden="true" />}
+            {creating ? "Checking qBittorrent…" : "Create delete command"}
+          </button>
+        </div>
       </div>
       {error && <div className="form-error" role="alert">{error}</div>}
-      {commands && (
-        <>
-          {commands.commands.length > 0 && (
-            <p>
-              {leftovers && <b>These may be your only copies. </b>}
-              Paste this into the Unraid terminal. It checks every download again,
-              shows the list, and deletes nothing until you type DELETE. Deleted
-              downloads cannot be recovered.
-            </p>
-          )}
-          {commands.skipped > 0 && (
-            <p className="cleanup-warning">
-              {downloads(commands.skipped)} left out because qBittorrent changed since the scan.
-              Run Scan now to check again.
-            </p>
-          )}
-          {commands.commands.map((command, index) => <CommandBox key={index} command={command} />)}
-        </>
-      )}
+      {result?.key === chosenKey && <CommandSteps result={result} leftovers={leftovers} />}
+    </>
+  );
+}
+
+function ReviewList({ cleanup }: { cleanup: Cleanup }) {
+  const items = cleanup.review_items ?? [];
+  const total = cleanup.review?.count ?? 0;
+  return (
+    <>
+      <h3>Why they are held back</h3>
+      <ul className="usage-list">
+        {(cleanup.review_reasons ?? []).map((row) => (
+          <li key={row.reason}>
+            <span>{row.reason}<small>{downloads(row.count)}</small></span>
+            <b>{formatBytes(row.bytes)}</b>
+          </li>
+        ))}
+      </ul>
+      <h3>{items.length < total ? `Largest ${items.length} of ${downloads(total)}` : "Downloads"}</h3>
+      <div className="cleanup-list">
+        <ul aria-label="Downloads not proven safe" tabIndex={0}>
+          {items.map((item) => (
+            <li key={item.id}><div className="cleanup-row"><ItemText item={item} reasons /></div></li>
+          ))}
+        </ul>
+      </div>
     </>
   );
 }
 
 function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
+  const [picked, setPicked] = useState<Group>();
+  const totals = {
+    safe: cleanup.safe ?? NONE,
+    leftover: cleanup.leftover ?? NONE,
+    review: cleanup.review ?? NONE,
+  };
+  const everything = totals.safe.bytes + totals.leftover.bytes + totals.review.bytes;
+  const active = picked ?? GROUPS.find(({ key }) => totals[key].count > 0)?.key ?? "safe";
   const safeItems = cleanup.safe_items ?? [];
   const leftoverItems = cleanup.leftover_items ?? [];
-  const reviewItems = cleanup.review_items ?? [];
+  const untracked = cleanup.not_in_qbittorrent ?? NONE;
+  const notes = [
+    (cleanup.unavailable_managers?.length ?? 0) > 0 &&
+      `${cleanup.unavailable_managers?.join(", ")} could not be fully read or is turned off, so safe downloads may be missing and leftovers are not listed.`,
+    cleanup.search_incomplete &&
+      "The search for qBittorrent's folders was cut short, so some downloads may be missing.",
+    cleanup.plex !== "ready" && cleanup.plex_note,
+  ].filter(Boolean);
+  if (everything === 0) {
+    return (
+      <Card className="usage-card">
+        {notes.map((note) => <p key={String(note)} className="cleanup-warning">{note}</p>)}
+        <p>No finished download is taking space of its own. Files hardlinked into your library do not count.</p>
+      </Card>
+    );
+  }
   return (
-    <>
-      <p>
-        <b>{formatBytes(cleanup.safe?.bytes ?? 0)}</b> in {downloads(cleanup.safe?.count ?? 0)} can
-        be removed safely.
-        {safeItems.length > 0 && " Each one seeded for your minimum time, or is not in any qBittorrent you connected and has not changed for 30 days. Your library has its own separate file for everything in it."}
-      </p>
-      {cleanup.plex_note && (
-        <p className={cleanup.plex === "ready" ? "muted" : "cleanup-warning"}>{cleanup.plex_note}</p>
-      )}
-      {(cleanup.unavailable_managers?.length ?? 0) > 0 && (
-        <p className="cleanup-warning">
-          {cleanup.unavailable_managers?.join(", ")} could not be fully read or is turned off, so safe downloads may be missing and leftovers are not listed.
-        </p>
-      )}
-      {cleanup.search_incomplete && (
-        <p className="cleanup-warning">The search for qBittorrent&apos;s folders was cut short, so some downloads may be missing.</p>
-      )}
-      {safeItems.length > 0 && <DownloadPicker items={safeItems} label="Downloads that can be removed" />}
-      {leftoverItems.length > 0 && (
-        <div className="cleanup-leftovers">
-          <h4>Leftovers</h4>
-          <p>
-            <b>{formatBytes(cleanup.leftover?.bytes ?? 0)}</b> in {downloads(cleanup.leftover?.count ?? 0)} that
-            no connected qBittorrent, Sonarr or Radarr knows about.
-          </p>
-          <p className="cleanup-warning">
-            Each one may be your only copy, including anything you downloaded by hand, or still be used by an app that is not connected here. Select only what you no longer want.
-          </p>
-          <DownloadPicker items={leftoverItems} label="Leftover downloads" leftovers />
+    <Card className="cleanup-card">
+      <div className="cleanup-split" aria-hidden="true">
+        {GROUPS.map(({ key }) => totals[key].bytes > 0 && (
+          <i key={key} className={key} style={{ flexGrow: totals[key].bytes / everything }} />
+        ))}
+      </div>
+      <div className="cleanup-tabs" role="group" aria-label="Show downloads">
+        {GROUPS.map(({ key, label }) => (
+          <button key={key} type="button" className={key} aria-pressed={active === key} onClick={() => setPicked(key)}>
+            <span>{label}</span>
+            <strong>{formatBytes(totals[key].bytes)}</strong>
+            <small>{downloads(totals[key].count)}</small>
+          </button>
+        ))}
+      </div>
+      <div className="cleanup-body">
+        {notes.map((note) => <p key={String(note)} className="cleanup-warning">{note}</p>)}
+        {/* Both pickers stay mounted, so switching lists never loses a selection. */}
+        <div hidden={active !== "safe"}>
+          {safeItems.length > 0 ? (
+            <>
+              <p>
+                Your library has its own copy of everything in these. Each one has seeded for your
+                minimum time, or is not in qBittorrent and has not changed for 30 days.
+              </p>
+              <DownloadPicker items={safeItems} label="Downloads that can be removed" />
+            </>
+          ) : <p>No download could be proven safe. Not proven safe shows what is holding them back.</p>}
         </div>
-      )}
-      {(cleanup.review?.count ?? 0) > 0 && (
-        <details className="cleanup-review">
-          <summary>
-            {formatBytes(cleanup.review?.bytes ?? 0)} in {downloads(cleanup.review?.count ?? 0)} not proven safe
-          </summary>
-          <h4>Main reason</h4>
-          <ul className="usage-list">
-            {(cleanup.review_reasons ?? []).map((row) => (
-              <li key={row.reason}>
-                <span>{row.reason}<small>{downloads(row.count)}</small></span>
-                <b>{formatBytes(row.bytes)}</b>
-              </li>
-            ))}
-          </ul>
-          <h4>Largest downloads to review</h4>
-          <ul className="usage-list">
-            {reviewItems.map((item) => (
-              <li key={item.id}>
-                <span>
-                  {item.name}
-                  <small>{details(item)}</small>
-                  {item.reasons.map((reason) => <small key={reason}>{reason}</small>)}
-                </span>
-                <b>{formatBytes(item.reclaimable_bytes)}</b>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {(cleanup.unmatched_torrents ?? 0) > 0 && (
-        <p className="muted">
-          {cleanup.unmatched_torrents?.toLocaleString()} torrents could not be matched to a folder on disk and were not judged.
-        </p>
-      )}
-      {cleanup.truncated && <p className="muted">There were too many downloads to list them all.</p>}
-    </>
+        <div hidden={active !== "leftover"}>
+          {leftoverItems.length > 0 ? (
+            <>
+              <p>No connected qBittorrent, Sonarr or Radarr knows about these.</p>
+              <p className="cleanup-warning">
+                Each one may be your only copy, or still be used by an app that is not connected here.
+                Select only what you no longer want.
+              </p>
+              <DownloadPicker items={leftoverItems} label="Leftover downloads" leftovers />
+            </>
+          ) : <p>No leftovers were found.</p>}
+        </div>
+        <div hidden={active !== "review"}>
+          {totals.review.count > 0
+            ? <ReviewList cleanup={cleanup} />
+            : <p>Nothing is held back.</p>}
+        </div>
+        <div className="cleanup-foot">
+          {untracked.count > 0 && (
+            <p>{formatBytes(untracked.bytes)} in {downloads(untracked.count)} is no longer in qBittorrent.</p>
+          )}
+          {(cleanup.unmatched_torrents ?? 0) > 0 && (
+            <p>{plural(cleanup.unmatched_torrents ?? 0, "torrent")} could not be matched to a folder on disk, so they are not listed.</p>
+          )}
+          {cleanup.plex === "ready" && cleanup.plex_note && <p>{cleanup.plex_note}</p>}
+          {cleanup.truncated && <p>There were too many downloads to list them all.</p>}
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -254,21 +385,24 @@ export default function DownloadCleanup() {
     SLOW_REFRESH_INTERVAL_MS,
   );
   return (
-    <Card className="usage-card cleanup-card" aria-labelledby="cleanup-heading">
-      <h3 id="cleanup-heading">Downloads you can remove</h3>
+    <section className="usage-section" aria-labelledby="cleanup-heading">
+      <div className="section-heading">
+        <span className="eyebrow">DOWNLOAD CLEANUP</span>
+        <h2 id="cleanup-heading">Downloads you can remove</h2>
+      </div>
       {error && (
         <div className="form-error" role="alert">
           {error} <button type="button" className="secondary" onClick={refresh}>Retry</button>
         </div>
       )}
       <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
-      {!cleanup && !error && <Empty>Loading downloads…</Empty>}
+      {!cleanup && !error && <Card><Empty>Loading downloads…</Empty></Card>}
       {cleanup && (cleanup.status === "ready" ? <CleanupResults cleanup={cleanup} /> : (
-        <>
+        <Card className="usage-card">
           <p>{cleanup.guidance}</p>
           <Link className="secondary link-button" to="/settings#integrations">Integration settings</Link>
-        </>
+        </Card>
       ))}
-    </Card>
+    </section>
   );
 }

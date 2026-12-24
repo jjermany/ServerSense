@@ -359,7 +359,7 @@ def storage_usage(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.get("/storage/downloads")
 def storage_downloads(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Completed downloads that can be removed, for the Storage page."""
-    return download_results(db, safe_limit=1000, review_limit=100)
+    return download_results(db, safe_limit=3000, review_limit=100)
 
 
 @router.post("/storage/downloads/command")

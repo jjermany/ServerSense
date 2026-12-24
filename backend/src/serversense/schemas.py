@@ -189,7 +189,9 @@ class MediaIntegrationRequest(BaseModel):
 class DownloadCommandRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ids: list[Annotated[str, Field(pattern="^[0-9a-f]{20}$")]] = Field(min_length=1, max_length=250)
+    ids: list[Annotated[str, Field(pattern="^[0-9a-f]{20}$")]] = Field(
+        min_length=1, max_length=3000
+    )
 
 
 class DashboardResponse(BaseModel):
