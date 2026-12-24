@@ -93,3 +93,48 @@ async def test_ai_cancellation_is_scoped_to_the_authenticated_user() -> None:
             await task
     finally:
         _active_requests.pop("owned-request", None)
+
+
+def test_job_history_scales_with_the_model_context() -> None:
+    from serversense.services.ai import scaled_cap
+    from serversense.services.sense_jobs import (
+        HISTORY_CHARACTER_LIMIT,
+        HISTORY_MESSAGE_LIMIT,
+        bounded_history,
+    )
+
+    stored = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"{index:02d}" + "h" * 1998}
+        for index in range(24)
+    ]
+
+    def fit(window: int) -> list[dict[str, str]]:
+        return bounded_history(
+            stored,
+            scaled_cap(HISTORY_CHARACTER_LIMIT, window),
+            scaled_cap(HISTORY_MESSAGE_LIMIT, window),
+        )
+
+    # An undetected or small context keeps the fixed six-message, 10,000-character limit.
+    assert [item["content"][:2] for item in fit(0)] == ["19", "20", "21", "22", "23"]
+    assert fit(32_768) == fit(0)
+    # A 131K context keeps 16 of these messages (32,768 characters, up to 19 messages).
+    large = fit(131_072)
+    assert [item["content"][:2] for item in large] == [f"{index:02d}" for index in range(8, 24)]
+    assert len(fit(262_144)) == 20
+    # A single oversized newest message is kept, truncated.
+    assert bounded_history([{"role": "assistant", "content": "x" * 50}], 20, 6) == [
+        {"role": "assistant", "content": "x" * 20}
+    ]
+
+
+async def test_planning_context_is_known_for_codex_and_never_probes_ollama() -> None:
+    from serversense.services.ai import planning_context_window
+    from serversense.services.sense_jobs import _job_context_window
+
+    codex_config = {"provider": "codex", "model": "m", "context_window": 131_072}
+    assert await planning_context_window(codex_config) == 131_072
+    assert await planning_context_window({"provider": "ollama", "model": "m"}) == 0
+    # A fallback with a smaller context bounds what is gathered for both models.
+    mixed = codex_config | {"fallback_provider": "ollama", "fallback_model": "small"}
+    assert await _job_context_window(mixed) == 0

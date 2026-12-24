@@ -21,7 +21,13 @@ from serversense.models import (
     Alert,
     InAppNotification,
 )
-from serversense.services.ai import _media_window_args, _required_tool, chat_stream
+from serversense.services.ai import (
+    _media_window_args,
+    _required_tool,
+    chat_stream,
+    planning_context_window,
+    scaled_cap,
+)
 from serversense.services.ai_config import read_ai_config
 from serversense.services.model_fallback import FALLBACK_FIELDS, eligible_failure, fallback_config
 from serversense.services.notifications import dispatch_notifications
@@ -235,6 +241,40 @@ def queue_position(db: Session, job: AIJob) -> int | None:
         )
         or 0
     )
+
+
+HISTORY_MESSAGE_LIMIT = 6
+HISTORY_CHARACTER_LIMIT = 10_000
+
+
+def bounded_history(
+    history: list[dict[str, str]], character_limit: int, message_limit: int
+) -> list[dict[str, str]]:
+    """Keep the newest messages within both limits, in chronological order.
+
+    A newest message that alone exceeds the limit is kept truncated.
+    """
+    selected: list[dict[str, str]] = []
+    remaining = character_limit
+    for item in reversed(history[-message_limit:] if message_limit > 0 else []):
+        content = str(item.get("content") or "")
+        if len(content) > remaining:
+            if not selected and remaining > 0:
+                selected.append({"role": item.get("role", ""), "content": content[:remaining]})
+            break
+        selected.append({"role": item.get("role", ""), "content": content})
+        remaining -= len(content)
+    selected.reverse()
+    return selected
+
+
+async def _job_context_window(config: dict[str, Any]) -> int:
+    """The smaller of the primary and fallback contexts, so either model fits."""
+    window = await planning_context_window(config)
+    backup = fallback_config(config)
+    if backup is not None:
+        window = min(window, await planning_context_window(backup))
+    return window
 
 
 def _curated_context(
@@ -618,13 +658,22 @@ async def _run_job(job_id: str) -> None:
             config = job_config_with_live_credentials(
                 read_ai_config(db, include_secret=True), job.config_snapshot or {}
             )
+            # Release the transaction before any model-context probe.
+            db.commit()
+            window = await _job_context_window(config)
+            history = bounded_history(
+                list(snapshot.get("history", [])),
+                scaled_cap(HISTORY_CHARACTER_LIMIT, window),
+                scaled_cap(HISTORY_MESSAGE_LIMIT, window),
+            )
+            snapshot["history"] = history
             curated = _curated_context(
                 db,
                 message.content,
                 job.intent,
                 snapshot,
-                int(config.get("max_context_chars", 30_000)),
-                int(config.get("max_telemetry_chars", 20_000)),
+                scaled_cap(int(config.get("max_context_chars", 30_000)), window),
+                scaled_cap(int(config.get("max_telemetry_chars", 20_000)), window),
             )
             config["curated_context"] = curated
             if curated.get("context_kind") == "broad_change_summary":
@@ -632,7 +681,6 @@ async def _run_job(job_id: str) -> None:
                 # consistent snapshot instead of letting a long native tool loop
                 # mix measurements collected minutes apart.
                 config["tool_calling"] = "curated_context"
-            history = list(snapshot.get("history", []))
             threshold = int(config.get("background_threshold_seconds", 30))
             job.status = "analyzing"
             db.commit()

@@ -31,7 +31,7 @@ _ESTIMATED_CHARS_PER_TOKEN = 3
 _REQUEST_FRAMING_TOKENS = 64
 # The prompt character cap grows in proportion to a model's context above this size.
 _PROMPT_CAP_BASE_CONTEXT = 40_000
-_PROMPT_CAP_MAX_SCALE = 4
+PROMPT_CAP_MAX_SCALE = 4
 
 
 @dataclass(frozen=True)
@@ -129,13 +129,36 @@ def _context_message_char_budget(
         provider_overhead = len(json.dumps(tool_schema, separators=(",", ":")))
     window_budget = max(0, prompt_tokens * _ESTIMATED_CHARS_PER_TOKEN - provider_overhead)
     configured_cap = max(0, int(config.get("max_context_chars", 30_000)))
-    # The configured cap is sized for a 40K-token context (a quarter of it). A larger
-    # model gets proportionally more, up to four times the cap; smaller ones keep it.
-    scaled_cap = min(
-        configured_cap * context_window // _PROMPT_CAP_BASE_CONTEXT,
-        configured_cap * _PROMPT_CAP_MAX_SCALE,
-    )
-    return min(max(configured_cap, scaled_cap), window_budget)
+    return min(scaled_cap(configured_cap, context_window), window_budget)
+
+
+def scaled_cap(base: int, context_window: int) -> int:
+    """Grow a managed cap in proportion to a model's context.
+
+    The managed caps are sized for a 40K-token context. A larger model gets
+    proportionally more, up to four times the cap; smaller ones keep it.
+    """
+    scaled = min(base * context_window // _PROMPT_CAP_BASE_CONTEXT, base * PROMPT_CAP_MAX_SCALE)
+    return max(base, scaled)
+
+
+async def planning_context_window(config: dict[str, Any]) -> int:
+    """The context a job's history and pre-gathered telemetry may be sized for.
+
+    Never raises and never probes Ollama, whose requests stay at or below the base
+    context. An undetected context returns 0, which leaves the caps unscaled.
+    """
+    provider = config.get("provider")
+    ceiling = min(max(int(config.get("context_window", 131_072)), 1024), 262_144)
+    if provider == "codex":
+        return ceiling
+    if provider != "openai_compatible":
+        return 0
+    try:
+        profile = await model_context.model_profile(config)
+    except Exception:
+        return 0
+    return min(ceiling, profile.context_length or 0)
 
 
 def _encoded_size(messages: Sequence[dict[str, Any]]) -> int:

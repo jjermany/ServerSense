@@ -19,8 +19,11 @@ from serversense.schemas import (
     JobViewerPresence,
 )
 from serversense.security import current_user
+from serversense.services.ai import PROMPT_CAP_MAX_SCALE
 from serversense.services.ai_config import read_ai_config
 from serversense.services.sense_jobs import (
+    HISTORY_CHARACTER_LIMIT,
+    HISTORY_MESSAGE_LIMIT,
     TERMINAL_STATUSES,
     cancel_job,
     create_job,
@@ -31,8 +34,6 @@ from serversense.services.sense_jobs import (
 from serversense.services.sense_router import Intent, RoutedRequest, route_request
 
 router = APIRouter(prefix="/api/ai", tags=["SENSE"])
-HISTORY_MESSAGE_LIMIT = 6
-HISTORY_CHARACTER_LIMIT = 10_000
 HISTORY_IDLE_TIMEOUT = timedelta(minutes=30)
 _active_requests: dict[str, tuple[int, asyncio.Task[Any]]] = {}
 
@@ -91,6 +92,7 @@ def _history(
     db: Session,
     conversation: AIConversation | None,
     character_limit: int = HISTORY_CHARACTER_LIMIT,
+    message_limit: int = HISTORY_MESSAGE_LIMIT,
 ) -> list[dict[str, str]]:
     now = datetime.now(UTC)
     if not conversation or now - _aware(conversation.updated_at) > HISTORY_IDLE_TIMEOUT:
@@ -103,13 +105,13 @@ def _history(
                 AIMessage.timestamp >= now - HISTORY_IDLE_TIMEOUT,
             )
             .order_by(desc(AIMessage.timestamp))
-            .limit(HISTORY_MESSAGE_LIMIT)
+            .limit(message_limit)
         )
     )
     selected: list[AIMessage] = []
     characters = 0
     for row in rows:
-        remaining = min(character_limit, HISTORY_CHARACTER_LIMIT) - characters
+        remaining = character_limit - characters
         if remaining <= 0:
             break
         if len(row.content) <= remaining:
@@ -120,7 +122,7 @@ def _history(
             selected.append(row)
         break
     history: list[dict[str, str]] = []
-    remaining = min(character_limit, HISTORY_CHARACTER_LIMIT)
+    remaining = character_limit
     for row in reversed(selected):
         if row.role not in {"user", "assistant"}:
             continue
@@ -236,7 +238,13 @@ def _enqueue(
             "This question needs SENSE AI for reasoning, but no model is configured. Current factual telemetry questions still work without AI.",
         )
     _require_queue_capacity(db, config)
-    history = _history(db, conversation, int(config.get("max_context_chars", 30_000)) // 3)
+    # Store enough for the largest model; the job trims it to its detected context.
+    history = _history(
+        db,
+        conversation,
+        HISTORY_CHARACTER_LIMIT * PROMPT_CAP_MAX_SCALE,
+        HISTORY_MESSAGE_LIMIT * PROMPT_CAP_MAX_SCALE,
+    )
     references = _recent_references(db, conversation)
     conversation = conversation or _new_conversation(db, payload.message)
     user_message = AIMessage(
