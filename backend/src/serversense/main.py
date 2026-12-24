@@ -16,7 +16,7 @@ from serversense.logging import configure_logging
 from serversense.middleware import APIProtectionMiddleware
 from serversense.services.codex import account as codex_account
 from serversense.services.demo import seed_demo_data
-from serversense.services.jobs import dashboard_summary_loop, monitoring_loop
+from serversense.services.jobs import dashboard_summary_loop, monitoring_loop, share_usage_loop
 from serversense.services.sense_jobs import sense_job_loop, stop_sense_jobs
 
 
@@ -32,6 +32,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(monitoring_loop()),
         asyncio.create_task(dashboard_summary_loop()),
         asyncio.create_task(sense_job_loop()),
+        asyncio.create_task(share_usage_loop()),
     ]
     try:
         yield

@@ -113,6 +113,7 @@ Last updated: 2026-10-21
 - [x] Docker publishing prefers the public `mirror.gcr.io` Hub cache and retries the BuildKit bootstrap image after anonymous Hub rate limits
 - [x] Browser-test image builds prefer the same Hub cache and retry Dockerfile base-image pulls after anonymous Hub rate limits
 - [x] opt-in read-only library scans measure title folders and subfolders and expose logical library size changes to SENSE without paths or a filesystem tool
+- [x] opt-in storage usage scan: per-share and top-folder allocated sizes with hardlinks counted once, cross-share hardlink and same-size duplicate evidence, array reconciliation for the Unraid disk layout, bounded and interruptible on its own loop, exposed to SENSE (`get_share_usage`) and the Storage page
 - [x] Settings library paths open a bounded directory picker for the signed-in administrator
 - [x] migration upgrade/downgrade/upgrade round trip
 - [x] Python and npm dependency audits report no known vulnerabilities

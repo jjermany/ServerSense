@@ -166,6 +166,15 @@ class MediaLibrarySettings(BaseModel):
     roots: list[MediaLibraryRoot] = Field(default_factory=list, max_length=8)
 
 
+class ShareUsageSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    path: str = Field(default="", max_length=240)
+    interval: str = Field(default="weekly", pattern="^(manual|daily|weekly)$")
+    excluded_shares: list[str] = Field(default_factory=list, max_length=50)
+
+
 class MediaIntegrationRequest(BaseModel):
     provider: str = Field(pattern="^(sonarr|radarr)$")
     name: str = Field(min_length=1, max_length=160)

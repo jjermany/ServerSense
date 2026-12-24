@@ -29,6 +29,7 @@ from serversense.services.dashboard_insights import (
 from serversense.services.jobs import wake_dashboard_summary
 from serversense.services.maintenance import create_backup, diagnostic_bundle
 from serversense.services.metrics import calculate_network_rates
+from serversense.services.share_usage import share_usage
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
@@ -340,6 +341,12 @@ def storage_history(
 @router.get("/storage/forecast", response_model=ForecastResponse)
 def storage_forecast(db: Session = Depends(get_db)) -> ForecastResponse:
     return get_storage_forecast(db)
+
+
+@router.get("/storage/usage")
+def storage_usage(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Share and folder usage from the opt-in scan, for the Storage page."""
+    return share_usage(db, {"limit": 10})
 
 
 @router.get("/storage/pools")

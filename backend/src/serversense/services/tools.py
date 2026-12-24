@@ -22,6 +22,7 @@ from serversense.models import (
 from serversense.services.media_libraries import library_contents
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.permissions import ActionRequest, ActionRisk, policy
+from serversense.services.share_usage import share_usage
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
@@ -1189,6 +1190,18 @@ def media_library_contents(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
 
 TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
+    "get_share_usage": (
+        "Get measured disk usage per share and top-level folder, hardlink sharing between shares, files held without a hardlink, possible duplicate copies and the largest files. Use to explain what occupies storage space or why usage exceeds the media libraries.",
+        {
+            "type": "object",
+            "properties": {
+                "share": {"type": "string", "maxLength": 120},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 21},
+            },
+            "additionalProperties": False,
+        },
+        share_usage,
+    ),
     "get_media_library_contents": (
         "Get movie and TV library folder sizes, title folders, subfolders, file categories, and size changes. Use for questions about files inside media libraries. Library sizes are not array usage.",
         {

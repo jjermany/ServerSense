@@ -137,3 +137,76 @@ export type AIModelInfo = {
   context_source: AIContextSource;
   supports_tools: boolean | null;
 };
+export type ShareScanStatus = "not_configured" | "pending" | "scanning" | "ready" | "failed";
+export type ShareScanInterval = "manual" | "daily" | "weekly";
+export type ShareScanLayout = "unraid_disks" | "user_shares";
+export type ShareUsageConfig = {
+  enabled: boolean;
+  path: string;
+  interval: ShareScanInterval;
+  excluded_shares: string[];
+  scan_status: ShareScanStatus;
+  scan_requested: boolean;
+  scan_failure: string | null;
+  scan_failure_share: string | null;
+  scan_captured_at: string | null;
+  scan_duration_seconds: number | null;
+  layout: ShareScanLayout | null;
+  share_count: number | null;
+  file_count: number | null;
+  total_bytes: number | null;
+};
+export type ShareFileCategory = "video" | "audio" | "image" | "archive" | "disk_image" | "other";
+export type ShareUsageRow = {
+  name: string;
+  bytes: number;
+  file_count: number;
+  array_bytes: number;
+  pool_bytes: number;
+  single_link_bytes: number;
+  hardlinked_bytes: number;
+  counted_elsewhere_bytes: number;
+  folder_count: number;
+  categories: { category: ShareFileCategory; bytes: number }[];
+  folders: { name: string; bytes: number; file_count: number }[];
+  folders_truncated: boolean;
+};
+/** Present only once a scan has completed. */
+export type ShareUsageResults = {
+  captured_at: string | null;
+  layout: ShareScanLayout;
+  layout_note: string;
+  excluded_shares: string[];
+  total_bytes: number;
+  file_count: number;
+  unreadable_directories: number;
+  volumes: { name: string; scope: "array" | "pool" | "combined"; bytes: number; file_count: number }[];
+  share_count: number;
+  shares: ShareUsageRow[];
+  hardlinks: {
+    linked_file_count: number;
+    extra_link_bytes: number;
+    share_pairs: { shares: string[]; file_count: number; shared_bytes: number }[];
+    truncated: boolean;
+  };
+  possible_duplicates: {
+    file_count: number;
+    extra_bytes: number;
+    share_pairs: { shares: string[]; size_matches: number; extra_bytes: number }[];
+    examples: { file_bytes: number; locations: string[] }[];
+    truncated: boolean;
+  };
+  largest_files: { location: string; category: ShareFileCategory; bytes: number }[];
+  evidence_note: string;
+  array_bytes?: number;
+  pool_bytes?: number;
+  array_used_bytes?: number;
+  array_unaccounted_bytes?: number;
+};
+export type ShareUsage = {
+  status: ShareScanStatus;
+  scan_running_or_queued: boolean;
+  guidance?: string;
+  failure?: string;
+  failure_share?: string;
+} & Partial<ShareUsageResults>;

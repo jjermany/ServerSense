@@ -243,6 +243,28 @@ def queue_position(db: Session, job: AIJob) -> int | None:
     )
 
 
+# Questions about what occupies space, rather than how much space there is.
+_SHARE_USAGE_TERMS = (
+    "share",
+    "folder",
+    "hardlink",
+    "hard link",
+    "duplicate",
+    "taking up",
+    "using up",
+    "filled",
+    "so full",
+    "no storage",
+    "no space",
+    "out of space",
+    "add up",
+    "adding up",
+    "account for",
+    "what is using",
+    "what's using",
+    "where did",
+    "where is my",
+)
 HISTORY_MESSAGE_LIMIT = 6
 HISTORY_CHARACTER_LIMIT = 10_000
 
@@ -321,6 +343,9 @@ def _curated_context(
             names.append("get_storage_history")
         else:
             names.append("get_storage_forecast" if intent != "status" else "get_array_status")
+    if any(term in text for term in _SHARE_USAGE_TERMS):
+        names.append("get_share_usage")
+        tool_arguments["get_share_usage"] = {"limit": 3}
     if any(term in text for term in ("disk", "drive", "smart", "hot", "temperature", "parity")):
         names.append("get_disk_smart_health")
     if any(term in text for term in ("container", "docker", "plex", "service")):

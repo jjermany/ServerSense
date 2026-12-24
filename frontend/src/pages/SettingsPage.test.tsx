@@ -1,9 +1,41 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import SettingsPage from "./SettingsPage";
 
-vi.mock("../api", () => ({ api: vi.fn() }));
+vi.mock("../api", () => ({
+  api: vi.fn(),
+  formatBytes: (value: number) => `${value} B`,
+}));
+
+const shareUsageConfig = {
+  enabled: false,
+  path: "",
+  interval: "weekly",
+  excluded_shares: [] as string[],
+  scan_status: "not_configured",
+  scan_requested: false,
+  scan_failure: null as string | null,
+  scan_failure_share: null as string | null,
+  scan_captured_at: null as string | null,
+  scan_duration_seconds: null as number | null,
+  layout: null as string | null,
+  share_count: null as number | null,
+  file_count: null as number | null,
+  total_bytes: null as number | null,
+};
+const scannedShareUsage = {
+  ...shareUsageConfig,
+  enabled: true,
+  path: "/mnt",
+  excluded_shares: ["backups"],
+  scan_status: "ready",
+  scan_captured_at: "2026-10-21T18:00:00Z",
+  layout: "unraid_disks",
+  share_count: 4,
+  file_count: 1234,
+  total_bytes: 500,
+};
 
 const aiConfig = {
   provider: "openai_compatible",
@@ -46,6 +78,7 @@ function mockApi(ai: AITestConfig = aiConfig, route: Route = () => undefined) {
     if (path.endsWith("/alerts")) return Promise.resolve(alertConfig);
     if (path.endsWith("/general")) return Promise.resolve(generalConfig);
     if (path === "/api/integrations") return Promise.resolve(integrationsConfig);
+    if (path === "/api/settings/share-usage") return Promise.resolve(shareUsageConfig);
     if (path === "/api/settings/media-libraries") {
       return Promise.resolve({
         roots: [],
@@ -548,6 +581,70 @@ describe("AI settings", () => {
     );
     expect(await screen.findByText("Library folders saved.")).toBeVisible();
     expect(screen.getByText(/Waiting for the first complete library scan/)).toBeVisible();
+  });
+
+  it("shows the last storage scan and saves its settings", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    mockApi(aiConfig, (path, options) => {
+      if (path !== "/api/settings/share-usage") return undefined;
+      return options?.method === "PUT"
+        ? { ...scannedShareUsage, ...JSON.parse(String(options.body)) }
+        : scannedShareUsage;
+    });
+    render(<SettingsPage />);
+    const card = within(await screen.findByRole("region", { name: "Storage usage scan" }));
+    expect(card.getByLabelText("Enable storage usage scan")).toBeChecked();
+    expect(card.getByLabelText("Storage path")).toHaveValue("/mnt");
+    expect(card.getByText(/Last scan .*(AM|PM).* · 4 shares · 1,234 files · 500 B/)).toBeVisible();
+
+    fireEvent.change(card.getByLabelText("Schedule"), { target: { value: "daily" } });
+    fireEvent.change(card.getByLabelText(/Excluded shares/), { target: { value: "backups, , isos " } });
+    expect(card.getByRole("button", { name: "Scan now" })).toBeDisabled();
+    fireEvent.click(card.getByRole("button", { name: "Save storage scan" }));
+    expect(await card.findByText("Storage scan saved.")).toBeVisible();
+    const put = vi.mocked(api).mock.calls.find(
+      ([path, options]) => path === "/api/settings/share-usage" && options?.method === "PUT",
+    );
+    expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+      enabled: true, path: "/mnt", interval: "daily", excluded_shares: ["backups", "isos"],
+    });
+    expect(card.getByLabelText(/Excluded shares/)).toHaveValue("backups, isos");
+    expect(card.getByRole("button", { name: "Scan now" })).toBeEnabled();
+  });
+
+  it("requests a storage scan and follows it without losing unsaved input", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    let requested = false;
+    mockApi(aiConfig, (path, options) => {
+      if (path === "/api/settings/share-usage/scan" && options?.method === "POST") {
+        requested = true;
+        return { ...scannedShareUsage, scan_requested: true };
+      }
+      if (path === "/api/settings/share-usage") {
+        return requested
+          ? { ...scannedShareUsage, scan_status: "failed", scan_failure: "scan_entry_limit", scan_failure_share: "appdata" }
+          : scannedShareUsage;
+      }
+      return undefined;
+    });
+    render(<SettingsPage />);
+    const card = within(await screen.findByRole("region", { name: "Storage usage scan" }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(card.getByRole("button", { name: "Scan now" }));
+      await act(async () => undefined);
+      expect(api).toHaveBeenCalledWith("/api/settings/share-usage/scan", { method: "POST" });
+      expect(card.getByText(/A new scan is queued/)).toBeVisible();
+      fireEvent.change(card.getByLabelText("Storage path"), { target: { value: "/mnt/user" } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(card.getByRole("alert")).toHaveTextContent(/file limit.*appdata/);
+      expect(card.getByLabelText("Storage path")).toHaveValue("/mnt/user");
+      const calls = vi.mocked(api).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(api).toHaveBeenCalledTimes(calls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a folder picker from the Browse button", async () => {

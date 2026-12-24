@@ -20,9 +20,10 @@ import { api } from "../api";
 import { Card, PageHeader } from "../components/UI";
 import SecuritySettings from "../components/SecuritySettings";
 import SenseAISettings from "../components/SenseAISettings";
+import StorageScanSettings from "../components/StorageScanSettings";
 import { ActionFeedback, type ActionStatus } from "../components/ActionFeedback";
 import { useActionStatus } from "../components/useActionStatus";
-import type { AIConfig } from "../types";
+import type { AIConfig, ShareUsageConfig } from "../types";
 import { useTimeZone } from "../timeZoneContext";
 import { formatDateTime } from "../timeFormat";
 type AlertConfig = {
@@ -156,7 +157,7 @@ const settingsSections = [
   { id: "ai", label: "SENSE AI", description: "Models & features", icon: <Bot /> },
   { id: "alerts", label: "Alerts", description: "Thresholds & categories", icon: <Bell /> },
   { id: "notifications", label: "Notifications", description: "Delivery providers", icon: <Bell /> },
-  { id: "integrations", label: "Integrations", description: "Sonarr & Radarr", icon: <Plug /> },
+  { id: "integrations", label: "Integrations", description: "Media & storage scans", icon: <Plug /> },
   { id: "advanced", label: "Maintenance", description: "Backups & diagnostics", icon: <Database /> },
 ];
 const sectionFromHash = () => {
@@ -173,6 +174,7 @@ export default function SettingsPage() {
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
   const [libraries, setLibraries] = useState<LibraryConfig>();
   const [libraryDraft, setLibraryDraft] = useState<LibraryRoot[]>([]);
+  const [shareUsage, setShareUsage] = useState<ShareUsageConfig>();
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
   const [picker, setPicker] = useState<DirectoryListing>();
   const [pickerError, setPickerError] = useState("");
@@ -196,12 +198,13 @@ export default function SettingsPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const [ai, alertConfig, generalConfig, integrationsConfig, libraryConfig] = await Promise.all([
+        const [ai, alertConfig, generalConfig, integrationsConfig, libraryConfig, shareUsageConfig] = await Promise.all([
           api<AIConfig>("/api/settings/ai"),
           api<AlertConfig>("/api/settings/alerts"),
           api<GeneralConfig>("/api/settings/general"),
           api<IntegrationsConfig>("/api/integrations"),
           api<LibraryConfig>("/api/settings/media-libraries"),
+          api<ShareUsageConfig>("/api/settings/share-usage"),
         ]);
         if (cancelled) return;
         setConfig(ai);
@@ -210,6 +213,7 @@ export default function SettingsPage() {
         setIntegrations(integrationsConfig);
         setLibraries(libraryConfig);
         setLibraryDraft(libraryConfig.roots ?? []);
+        setShareUsage(shareUsageConfig);
         setLoadState("ready");
       } catch (error) {
         if (cancelled) return;
@@ -234,7 +238,7 @@ export default function SettingsPage() {
     pickerPanelRef.current?.focus();
   }, [pickerIndex, picker, pickerError]);
 
-  if (loadState !== "ready" || !config || !alerts || !general || !integrations || !libraries) {
+  if (loadState !== "ready" || !config || !alerts || !general || !integrations || !libraries || !shareUsage) {
     return (
       <div className="page settings-page">
         <PageHeader eyebrow="CONFIGURATION" title="Settings">
@@ -1304,6 +1308,11 @@ export default function SettingsPage() {
               <ActionFeedback status={actions["library-save"]} />
             </form>
           </Card>
+          <StorageScanSettings
+            initialConfig={shareUsage}
+            active={activeSection === "integrations"}
+            demoMode={Boolean(general.demo_mode)}
+          />
           <Card className="settings-card" hidden={activeSection !== "advanced"} aria-label="Maintenance settings">
             <span id="advanced" />
             <div className="settings-title">

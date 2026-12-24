@@ -40,11 +40,17 @@ def create_backup() -> Path:
     return destination
 
 
+# Share, folder and library names describe personal content; keep them out of exports.
+_NAME_BEARING_SETTINGS = {"share_usage", "share_usage_snapshot"}
+
+
 def _safe_settings(db: Session) -> list[dict[str, Any]]:
     return [
         {
             "key": row.key,
-            "value": {"configured": True} if row.secret else row.value,
+            "value": {"configured": True}
+            if row.secret or row.key in _NAME_BEARING_SETTINGS
+            else row.value,
             "updated_at": row.updated_at.isoformat(),
         }
         for row in db.scalars(select(Setting).order_by(Setting.key))

@@ -2859,6 +2859,129 @@ button.danger {
   font-size: var(--fs-md);
 }
 
+/* Storage page: what each share occupies. */
+.usage-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.usage-section > * {
+  margin-bottom: 0;
+}
+.usage-section > .muted {
+  margin: 0;
+  line-height: 1.6;
+}
+.usage-card {
+  padding: 20px;
+  font-size: var(--fs-sm);
+}
+.usage-card > p {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+.usage-card > p:last-child {
+  margin-bottom: 0;
+}
+.usage-card h3,
+.usage-detail h3 {
+  margin: 0 0 10px;
+  font-size: var(--fs-base);
+}
+.usage-card h4 {
+  margin: 16px 0 4px;
+  font-size: var(--fs-xs);
+}
+.usage-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.usage-share {
+  min-width: 0;
+}
+.usage-share button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.usage-share svg {
+  flex: none;
+  color: var(--faint);
+}
+.usage-share b,
+.usage-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.usage-size {
+  display: grid;
+  gap: 6px;
+}
+.data-table > .usage-detail {
+  display: block;
+  padding: 4px 13px 18px;
+}
+.usage-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 18px 28px;
+}
+.usage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--fs-xs);
+}
+.usage-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.usage-list b {
+  flex: none;
+}
+.usage-list small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.usage-toggle {
+  margin: 10px 0 12px;
+}
+@media (min-width: 1001px) {
+  .usage-table > .table-head,
+  .usage-table > .table-row {
+    grid-template-columns:
+      minmax(0, 1.8fr) minmax(0, 1.2fr) minmax(0, 0.7fr) minmax(0, 0.9fr)
+      minmax(0, 1.1fr);
+  }
+}
+@media (max-width: 1000px) {
+  .usage-table .usage-share {
+    grid-column: 1 / -1;
+  }
+  .data-table > .usage-detail {
+    padding: 0 0 16px;
+  }
+}
+@media (any-pointer: coarse) {
+  .usage-share button {
+    min-height: 40px;
+  }
+}
+
 /*
  * Stacked container rows instead of a horizontally scrolling table. The fixed
  * sidebar leaves too little room for six columns until the desktop layout.

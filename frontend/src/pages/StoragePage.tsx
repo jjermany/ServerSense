@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { formatBytes } from "../api";
 import type { Pool, StoragePoint } from "../types";
+import StorageUsage from "../components/StorageUsage";
 import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
 import {
   LIVE_REFRESH_INTERVAL_MS,
@@ -309,6 +310,7 @@ export default function StoragePage() {
           </Card>
         ))}
       </div>
+      <StorageUsage />
     </div>
   );
 }

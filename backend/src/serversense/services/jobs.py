@@ -41,6 +41,11 @@ from serversense.services.integrations import collect_media_integrations
 from serversense.services.media_libraries import collect_media_libraries
 from serversense.services.notifications import dispatch_notifications
 from serversense.services.proactive import explain_alerts
+from serversense.services.share_usage import (
+    collect_share_usage,
+    recover_interrupted_scan,
+    stop_requested,
+)
 
 logger = logging.getLogger(__name__)
 # Stay well below SQLite's bound-parameter limit for large IN lists.
@@ -260,6 +265,32 @@ async def monitoring_loop() -> None:
         disk_elapsed += tick_seconds
         integration_elapsed += tick_seconds
         cleanup_elapsed += tick_seconds
+
+
+def share_usage_cycle() -> None:
+    with SessionLocal() as db:
+        general = db.get(Setting, "general")
+        if not general or get_settings().demo_mode or general.value.get("demo_mode"):
+            return
+        # This loop is the only scanner, so a status still "scanning" here is stale.
+        recover_interrupted_scan(db)
+        collect_share_usage(db)
+
+
+async def share_usage_loop() -> None:
+    """Slow share scans run apart from monitoring so they can never delay collection."""
+    stop_requested.clear()
+    try:
+        await asyncio.sleep(5)
+        while True:
+            try:
+                await asyncio.to_thread(share_usage_cycle)
+            except Exception as exc:
+                logger.warning("Share usage scan check failed: %s", type(exc).__name__)
+            await asyncio.sleep(30)
+    finally:
+        # Let a scan in its worker thread stop promptly at shutdown.
+        stop_requested.set()
 
 
 def dashboard_summary_cycle() -> bool:

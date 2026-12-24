@@ -15,9 +15,10 @@ from serversense.schemas import (
     AlertSettings,
     GeneralSettingsUpdate,
     MediaLibrarySettings,
+    ShareUsageSettings,
 )
 from serversense.security import current_user
-from serversense.services import codex, http_requests, model_context
+from serversense.services import codex, http_requests, model_context, share_usage
 from serversense.services.ai_config import public_ai_settings, read_ai_config
 from serversense.services.media_libraries import (
     browse_library_directories,
@@ -570,6 +571,29 @@ def update_media_libraries(
         return _library_response(db)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/share-usage")
+def get_share_usage_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return share_usage.public_settings(db)
+
+
+@router.put("/share-usage")
+def update_share_usage_settings(
+    payload: ShareUsageSettings, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        return share_usage.save_settings(db, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/share-usage/scan")
+def request_share_usage_scan(db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return share_usage.request_scan(db)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/general")
