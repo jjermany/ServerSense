@@ -163,6 +163,8 @@ export type ShareUsageConfig = {
   file_access?: FileAccess;
   /** Null while file access is read-only. */
   storage_writable?: boolean | null;
+  /** What to change in the container when it is false. */
+  storage_help?: string | null;
   scan_failure: string | null;
   scan_failure_share: string | null;
   scan_captured_at: string | null;

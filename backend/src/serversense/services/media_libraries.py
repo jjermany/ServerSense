@@ -6,6 +6,7 @@ import logging
 import os
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -780,6 +781,29 @@ def _browse_allowed(path: str, roots: list[dict[str, str]]) -> bool:
     return True
 
 
+def list_directories(
+    path: str, allowed: Callable[[str], bool]
+) -> tuple[list[dict[str, str]], bool]:
+    """The visible folders in a folder, without links, and whether the list was cut short."""
+    location = Path(path)
+    if location.is_symlink() or not location.is_dir():
+        raise ValueError("That folder is not available")
+    directories: list[dict[str, str]] = []
+    try:
+        for child in sorted(location.iterdir(), key=lambda item: item.name.casefold()):
+            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                continue
+            child_path = os.path.normpath(str(child))
+            if not allowed(child_path):
+                continue
+            if len(directories) >= MAX_BROWSE_DIRECTORIES:
+                return directories, True
+            directories.append({"name": child.name, "path": child_path})
+    except OSError as exc:
+        raise ValueError("That folder could not be read") from exc
+    return directories, False
+
+
 def browse_library_directories(db: Session, path: str | None) -> dict[str, Any]:
     """List directories an administrator can choose as a library folder."""
     _, _, roots = _stored_roots(db)
@@ -811,26 +835,10 @@ def browse_library_directories(db: Session, path: str | None) -> dict[str, Any]:
         raise ValueError("Library path is not an allowed media directory")
     if not _browse_allowed(normalized, roots):
         raise ValueError("Library path is not an allowed media directory")
-    location = Path(normalized)
-    if location.is_symlink() or not location.is_dir():
-        raise ValueError("That folder is not available")
-    directories: list[dict[str, str]] = []
-    truncated = False
-    try:
-        children = sorted(location.iterdir(), key=lambda item: item.name.casefold())
-    except OSError as exc:
-        raise ValueError("That folder could not be read") from exc
-    for child in children:
-        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
-            continue
-        child_path = os.path.normpath(str(child))
-        if not _browse_allowed(child_path, roots):
-            continue
-        if len(directories) >= MAX_BROWSE_DIRECTORIES:
-            truncated = True
-            break
-        directories.append({"name": child.name, "path": child_path})
-    parent = str(location.parent)
+    directories, truncated = list_directories(
+        normalized, lambda child: _browse_allowed(child, roots)
+    )
+    parent = str(Path(normalized).parent)
     parent_allowed = parent != normalized and (
         parent in _BROWSE_STARTS or _browse_allowed(parent, roots)
     )

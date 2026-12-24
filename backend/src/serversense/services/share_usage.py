@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from serversense.models import Setting
 from serversense.services import download_cleanup
+from serversense.services.media_libraries import list_directories
 from serversense.services.storage import current_storage_reading
 from serversense.services.timezones import format_local_datetime
 
@@ -58,6 +59,7 @@ LOOSE_FOLDER = "(files in share root)"
 OTHER_FOLDERS = "Other folders"
 _BLOCKED_EXACT = {"/"}
 _BLOCKED_PREFIXES = ("/config", "/dev", "/proc", "/run", "/sys", "/var/run", "/etc", "/boot")
+_BROWSE_STARTS = ("/mnt", "/media")
 _ARRAY_DISK = re.compile(r"^disk\d+$")
 # Unraid mount points that repeat disk contents or hold non-pool devices.
 _UNRAID_NON_POOLS = {"user", "user0", "disks", "remotes", "rootshare", "addons"}
@@ -690,10 +692,69 @@ def can_delete_files() -> bool:
     return os.access("/mnt/user", os.W_OK)
 
 
+def _mounted_read_only(path: str) -> bool:
+    statvfs = getattr(os, "statvfs", None)  # Missing on Windows, used for development.
+    try:
+        return bool(statvfs and statvfs(path).f_flag & getattr(os, "ST_RDONLY", 1))
+    except OSError:
+        return False
+
+
+def read_only_help() -> str:
+    """Which container path mapping to change so the user shares become writable."""
+    if _mounted_read_only("/mnt"):
+        return "Edit the ServerSense container and set the /mnt path mapping to Read/Write."
+    if os.path.ismount("/mnt"):
+        # A second mapping lies on top of the first, so it decides about the shares.
+        return (
+            "The container has a separate read-only /mnt/user mapping on top of /mnt. "
+            "Edit the container and remove it; /mnt already includes the user shares."
+        )
+    return "Edit the ServerSense container and set the /mnt/user path mapping to Read/Write."
+
+
+def browse_directories(path: str | None) -> dict[str, Any]:
+    """List folders an administrator can choose as the storage path."""
+    requested = (path or "").strip()
+    if not requested:
+        starts = [
+            {"name": start, "path": start}
+            for start in _BROWSE_STARTS
+            if os.path.isdir(start) and not os.path.islink(start)
+        ]
+        return {
+            "path": None,
+            "parent": None,
+            "selectable": False,
+            "directories": starts,
+            "truncated": False,
+        }
+    normalized = validate_scan_path(requested)
+
+    def allowed(candidate: str) -> bool:
+        try:
+            validate_scan_path(candidate)
+        except ValueError:
+            return False
+        return True
+
+    directories, truncated = list_directories(normalized, allowed)
+    parent = posixpath.dirname(normalized)
+    return {
+        "path": normalized,
+        "parent": parent if allowed(parent) else None,
+        "selectable": True,
+        "directories": directories,
+        "truncated": truncated,
+    }
+
+
 def public_settings(db: Session) -> dict[str, Any]:
     _, value = _stored(db)
     enabled = bool(value.get("enabled"))
     access = file_access(db)
+    # None when it does not matter yet, so the page only warns when it does.
+    writable = can_delete_files() if access != FILE_ACCESS[0] else None
     data = _snapshot(db, value) if enabled else None
     status = str(value.get("scan_status") or "pending") if enabled else "not_configured"
     return {
@@ -702,8 +763,8 @@ def public_settings(db: Session) -> dict[str, Any]:
         "interval": str(value.get("interval") or DEFAULT_INTERVAL),
         "excluded_shares": list(value.get("excluded_shares") or []),
         "file_access": access,
-        # None when it does not matter yet, so the page only warns when it does.
-        "storage_writable": can_delete_files() if access != FILE_ACCESS[0] else None,
+        "storage_writable": writable,
+        "storage_help": read_only_help() if writable is False else None,
         "scan_status": status,
         "scan_requested": bool(value.get("scan_requested")),
         "scan_progress": _scan_progress(status),

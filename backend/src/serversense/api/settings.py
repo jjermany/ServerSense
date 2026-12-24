@@ -578,6 +578,16 @@ def get_share_usage_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
     return share_usage.public_settings(db)
 
 
+@router.get("/share-usage/directories")
+def get_share_usage_directories(
+    path: str | None = Query(default=None, max_length=240),
+) -> dict[str, Any]:
+    try:
+        return share_usage.browse_directories(path)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.put("/share-usage")
 def update_share_usage_settings(
     payload: ShareUsageSettings, db: Session = Depends(get_db)

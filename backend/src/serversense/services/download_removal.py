@@ -352,8 +352,8 @@ def start(db: Session, ids: list[str], confirmation: str) -> dict[str, Any]:
         unowned = any(not item["hashes"] for item in chosen)
         if unowned and not share_usage.can_delete_files():
             raise ValueError(
-                "ServerSense can only read the storage. Set the /mnt path mapping to Read/Write "
-                "in the container settings, or use a delete command"
+                f"ServerSense can only read the storage. {share_usage.read_only_help()} "
+                "You can also use a delete command"
             )
         job = Job(chosen, scan_started)
         # Replaced when it ends. Until then this is the truth if ServerSense is stopped.

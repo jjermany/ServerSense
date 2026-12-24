@@ -374,6 +374,29 @@ def test_share_usage_settings_api(authenticated_client: TestClient) -> None:
             db.commit()
 
 
+def test_storage_path_can_be_browsed(
+    authenticated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "/api/settings/share-usage/directories"
+    monkeypatch.setattr(share_usage.os.path, "isdir", lambda path: path == "/mnt")
+    start = authenticated_client.get(url).json()
+    assert start["directories"] == [{"name": "/mnt", "path": "/mnt"}]
+    assert start["selectable"] is False
+
+    found = [{"name": "user", "path": "/mnt/user"}]
+    monkeypatch.setattr(share_usage, "list_directories", lambda path, allowed: (found, False))
+    assert authenticated_client.get(url, params={"path": "/mnt"}).json() == {
+        "path": "/mnt",
+        "parent": None,
+        "selectable": True,
+        "directories": found,
+        "truncated": False,
+    }
+    assert authenticated_client.get(url, params={"path": "/mnt/user"}).json()["parent"] == "/mnt"
+    for blocked in ("/", "/config", "/etc/ssl", "/mnt/../config"):
+        assert authenticated_client.get(url, params={"path": blocked}).status_code == 422
+
+
 def test_space_questions_gather_share_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     from serversense.services.sense_jobs import _curated_context
 

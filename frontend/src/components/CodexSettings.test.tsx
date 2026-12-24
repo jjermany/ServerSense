@@ -33,7 +33,7 @@ describe("Codex account settings", () => {
     render(<TimeZoneContext.Provider value={{ timeZone: "America/Chicago", setTimeZone: () => undefined }}><CodexSettings /></TimeZoneContext.Provider>);
     expect(await screen.findByText("ChatGPT connected (plus)")).toBeVisible();
     const usage = screen.getByLabelText("Codex subscription usage");
-    expect(usage).toHaveTextContent("100% used");
+    expect(usage).toHaveTextContent("Codex, 5-hour limit used100%");
     expect(usage).toHaveTextContent("exhausted");
     expect(usage).toHaveTextContent("6:00 PM");
     expect(usage).not.toHaveTextContent("00:00:00");

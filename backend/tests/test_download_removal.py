@@ -142,6 +142,19 @@ def test_nothing_is_deleted_unless_allowed_and_confirmed(
     assert (setup.downloads / FILM / f"{FILM}.mkv").exists()
 
 
+def test_the_mapping_to_change_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    read_only = {"/mnt", "/mnt/user"}
+    mounted = {"/mnt", "/mnt/user"}
+    monkeypatch.setattr(share_usage, "_mounted_read_only", lambda path: path in read_only)
+    monkeypatch.setattr(share_usage.os.path, "ismount", lambda path: path in mounted)
+    assert "set the /mnt path mapping to Read/Write" in share_usage.read_only_help()
+    # /mnt is Read/Write, but a second mapping covers the user shares.
+    read_only.remove("/mnt")
+    assert "remove it" in share_usage.read_only_help()
+    mounted.remove("/mnt")
+    assert "set the /mnt/user path mapping to Read/Write" in share_usage.read_only_help()
+
+
 def test_only_safe_and_leftover_downloads_can_be_chosen(setup: Setup) -> None:
     setup.world.movie(3, "Young", 9300, 20_300, seeding_seconds=86400)
     setup.result = setup.world.scan()
@@ -382,6 +395,7 @@ def test_removal_api_and_saved_choice(authenticated_client: TestClient) -> None:
         body = authenticated_client.put(settings, json=saved).json()
         assert body["file_access"] == "read_only"
         assert body["storage_writable"] is None
+        assert body["storage_help"] is None
         url = "/api/storage/downloads/delete"
         request = {"ids": ["a" * 20], "confirmation": "DELETE"}
         refused = authenticated_client.post(url, json=request)

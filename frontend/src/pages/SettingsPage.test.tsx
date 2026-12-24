@@ -109,6 +109,7 @@ const savedPayload = () => {
   return call ? JSON.parse(String(call[1]?.body)) : undefined;
 };
 const aiCard = () => screen.getByRole("region", { name: "SENSE AI settings" });
+const openRow = (name: string) => fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
 const modelInfoCalls = (target: "primary" | "fallback") =>
   vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith(`/api/settings/ai/model-info?target=${target}`));
 
@@ -215,6 +216,7 @@ describe("AI settings", () => {
     await waitFor(() => expect(screen.getByLabelText("Model").tagName).toBe("SELECT"));
     const picker = screen.getByLabelText("Model");
     expect(picker).toHaveValue("qwen3.5:4b");
+    openRow("Main model");
     expect(screen.getByRole("option", { name: "llama3.2:3b (no tool support)" })).toBeInTheDocument();
     expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/api/settings/ai/models")).toHaveLength(1);
     fireEvent.change(picker, { target: { value: "llama3.2:3b" } });
@@ -253,11 +255,13 @@ describe("AI settings", () => {
     expect(credential).toHaveAttribute("data-lpignore", "true");
   });
 
-  it("shows only connection, fallback, and features with no tuning knobs", async () => {
+  it("shows one row per AI topic with no tuning knobs", async () => {
     const { container } = render(<SettingsPage />);
     await screen.findByLabelText("Model");
-    const subnav = screen.getByRole("navigation", { name: "SENSE AI controls" });
-    expect(Array.from(subnav.querySelectorAll("a")).map((link) => link.textContent)).toEqual(["Connection", "Fallback", "Features"]);
+    const rows = within(aiCard()).getAllByRole("button", { expanded: false });
+    expect(rows.map((row) => row.querySelector("b")?.textContent)).toEqual([
+      "Main model", "Fallback model", "Automatic features", "History and time limit",
+    ]);
     for (const field of REMOVED_FIELDS) {
       expect(container.querySelector(`[name="${field}"]`)).toBeNull();
     }
@@ -330,6 +334,7 @@ describe("AI settings", () => {
     // Once saved, model details load for the fallback and its models are discovered automatically.
     await waitFor(() => expect(modelInfoCalls("fallback").length).toBeGreaterThan(0));
     await waitFor(() => expect(api).toHaveBeenCalledWith("/api/settings/ai/models?target=fallback", expect.anything()));
+    openRow("Fallback model");
     fireEvent.click(screen.getByRole("button", { name: "Test fallback connection" }));
     await waitFor(() => expect(vi.mocked(api)).toHaveBeenCalledWith("/api/settings/ai/test?target=fallback", { method: "POST" }));
   });
@@ -397,7 +402,7 @@ describe("AI settings", () => {
     );
     expect(screen.getByText("Live monitoring")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("link", { name: /Notifications/ }));
-    expect(screen.getByRole("button", { name: /Save notification providers/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Webhook.*Not set up$/ })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("Discord")).toBeInTheDocument();
     expect(screen.getByText("Pushover")).toBeInTheDocument();
     expect(screen.getByText("Email")).toBeInTheDocument();
@@ -484,7 +489,9 @@ describe("AI settings", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
     render(<SettingsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Clear saved key" }));
+    await screen.findByLabelText("Model");
+    openRow("Main model");
+    fireEvent.click(screen.getByRole("button", { name: "Clear saved key" }));
 
     await waitFor(() =>
       expect(api).toHaveBeenCalledWith("/api/settings/ai/api-key", {
@@ -512,6 +519,7 @@ describe("AI settings", () => {
 
     render(<SettingsPage />);
     fireEvent.click(await screen.findByRole("link", { name: /Notifications/ }));
+    openRow("Webhook");
     fireEvent.click(screen.getByRole("button", { name: "Test Webhook" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -546,6 +554,98 @@ describe("AI settings", () => {
       expect(payload.notify_sense_jobs).toBe(true);
       expect(payload.notify_ai_errors).toBe(true);
     });
+  });
+
+  it("saves one notification provider and leaves the others alone", async () => {
+    window.history.replaceState(null, "", "#notifications");
+    let reject = true;
+    const saved = { ...alertConfig, email_enabled: true, smtp_host: "mail.test", email_from: "a@b.test", email_to: "c@d.test" };
+    mockApi(aiConfig, (path, options) => {
+      if (path !== "/api/settings/alerts") return undefined;
+      if (options?.method !== "PUT") return saved;
+      if (reject) return Promise.reject(new Error("Webhook url must use HTTP or HTTPS"));
+      return { ...saved, discord_enabled: true, discord_webhook_url_configured: true };
+    });
+    render(<SettingsPage />);
+    expect(await screen.findByText("Sending to Email.")).toBeVisible();
+    openRow("Discord");
+    const url = screen.getByLabelText(/Discord webhook URL/);
+    fireEvent.click(screen.getByLabelText("Send notifications with Discord"));
+    fireEvent.change(url, { target: { value: "https://discord.test/hook" } });
+    expect(screen.getByRole("button", { name: /^Discord.*Unsaved changes$/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Test Discord" })).toBeDisabled();
+
+    // A refused save keeps the input and stays marked as unsaved.
+    fireEvent.click(screen.getByRole("button", { name: "Save Discord" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("must use HTTP");
+    expect(url).toHaveValue("https://discord.test/hook");
+    expect(screen.getByRole("button", { name: /^Discord.*Unsaved changes$/ })).toBeVisible();
+
+    reject = false;
+    fireEvent.click(screen.getByRole("button", { name: "Save Discord" }));
+    expect(await screen.findByText("Discord saved.")).toBeVisible();
+    // The credential does not stay in the form.
+    expect(url).toHaveValue("");
+    expect(screen.getByRole("button", { name: /^Discord.*On$/ })).toBeVisible();
+    expect(screen.getByText("Sending to Discord, Email.")).toBeVisible();
+    const puts = vi.mocked(api).mock.calls.filter(([path, options]) => path === "/api/settings/alerts" && options?.method === "PUT");
+    const payload = JSON.parse(String(puts.at(-1)?.[1]?.body));
+    expect(payload).toMatchObject({
+      discord_enabled: true,
+      discord_webhook_url: "https://discord.test/hook",
+      email_enabled: true,
+      smtp_host: "mail.test",
+      free_percent_threshold: 10,
+      notify_ai_errors: true,
+    });
+    expect(payload).not.toHaveProperty("smtp_password");
+  });
+
+  it("opens the AI row a link names and marks unsaved rows", async () => {
+    window.history.replaceState(null, "", "#ai-features");
+    render(<SettingsPage />);
+    const features = await screen.findByRole("button", { name: /^Automatic features/ });
+    expect(features).toHaveAttribute("aria-expanded", "true");
+    expect(features).toHaveTextContent("1 of 4 on");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Explain new alerts with SENSE" }));
+    expect(features).toHaveTextContent("Unsaved changes");
+    openRow("Main model");
+    expect(features).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Save AI settings" }));
+    expect(await screen.findByText("AI settings saved securely.")).toBeVisible();
+    expect(features).toHaveTextContent("2 of 4 on");
+  });
+
+  it("points a signed-out Codex model at the ChatGPT account row", async () => {
+    window.history.replaceState(null, "", "#ai-connection");
+    mockApi({ ...aiConfig, provider: "codex", model: "gpt-5.4", endpoint: "" });
+    render(<SettingsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open ChatGPT account" }));
+    expect(screen.getByRole("button", { name: /^ChatGPT account.*Not signed in$/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
+  });
+
+  it("chooses the storage path from a folder picker and explains a read-only mapping", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    mockApi(aiConfig, (path) => {
+      if (path === "/api/settings/share-usage") {
+        return { ...shareUsageConfig, file_access: "allow_delete", storage_writable: false, storage_help: "Remove the extra mapping." };
+      }
+      if (path === "/api/settings/share-usage/directories") {
+        return { path: null, parent: null, selectable: false, directories: [{ name: "/mnt", path: "/mnt" }], truncated: false };
+      }
+      if (path === "/api/settings/share-usage/directories?path=%2Fmnt") {
+        return { path: "/mnt", parent: null, selectable: true, directories: [], truncated: false };
+      }
+      return undefined;
+    });
+    render(<SettingsPage />);
+    expect(await screen.findByText(/Remove the extra mapping\./)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    fireEvent.click(await screen.findByRole("button", { name: "/mnt" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use this folder" }));
+    expect(screen.getByLabelText("Storage path")).toHaveValue("/mnt");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("saves mounted library folders for library scans", async () => {
@@ -755,7 +855,8 @@ describe("AI settings", () => {
     render(<SettingsPage />);
     expect(await screen.findByRole("heading", { name: "Library folders" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    const library = screen.getByRole("region", { name: "Media library folders" });
+    fireEvent.click(within(library).getByRole("button", { name: "Browse" }));
     fireEvent.click(await screen.findByRole("button", { name: "/mnt/user" }));
     fireEvent.click(await screen.findByRole("button", { name: "Movies" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use this folder" }));
@@ -937,6 +1038,7 @@ describe("AI settings", () => {
     // Saving refreshes model details; the quiet note and its Retry return when that attempt also fails.
     expect(await screen.findByText("AI settings saved securely.")).toBeVisible();
     await waitFor(() => expect(modelInfoCalls("primary")).toHaveLength(2));
+    openRow("Main model");
     const retry = await screen.findByRole("button", { name: /Retry/ });
     fail = false;
     fireEvent.click(retry);

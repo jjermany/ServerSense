@@ -1559,26 +1559,6 @@ button {
 .settings-stack > [hidden] {
   display: none;
 }
-.settings-subnav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.settings-subnav a {
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  text-decoration: none;
-}
-.settings-subnav a:hover {
-  background: var(--surface-active);
-  color: var(--accent-text);
-}
-.settings-form-section[id] {
-  scroll-margin-top: 170px;
-}
 .settings-card {
   padding: clamp(22px, 3vw, 34px);
   box-shadow: 0 18px 50px #02040a2e;
@@ -1651,53 +1631,9 @@ button {
 .settings-card form {
   padding-top: 20px;
 }
-.settings-card form + .permission-box {
-  margin-top: 20px;
-}
 .settings-form {
   display: grid;
   gap: 26px;
-}
-.settings-form-section {
-  display: grid;
-  gap: 16px;
-  padding-bottom: 26px;
-  border-bottom: 1px solid var(--line);
-}
-.settings-section-heading {
-  display: grid;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-}
-.settings-section-heading > div {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.settings-section-heading > div > span {
-  display: grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  border-radius: 7px;
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-}
-.settings-section-heading h3 {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--fs-sm);
-}
-.settings-section-heading p {
-  max-width: 680px;
-  margin: 3px 0 0;
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  text-align: left;
 }
 .settings-card label,
 .auth-card label {
@@ -1760,15 +1696,7 @@ button {
 .field-grid.three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.settings-control-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  align-items: start;
-}
-.settings-control-grid > label,
-.settings-form-section .field-grid > label,
-.settings-form-section .credential-field > label {
+.credential-field > label {
   margin-bottom: 0;
 }
 .input-action {
@@ -1856,78 +1784,26 @@ button {
 .codex-settings {
   display: grid;
   gap: 12px;
-  margin-top: 16px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  padding-top: 16px;
+  font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
-.codex-settings p { margin: 0; }
+.settings-card .codex-settings p { margin: 0; line-height: 1.6; }
 .codex-settings a { color: var(--cyan); }
-.codex-settings .settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
 .codex-device-login {
   display: grid;
-  gap: 12px;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+}
+.codex-usage {
+  display: grid;
+  gap: 14px;
 }
 .codex-device-login strong {
   font-size: 1.5rem;
   letter-spacing: 0.12em;
-}
-.settings-toggle-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.settings-toggle-grid > .check {
-  align-content: start;
-  min-height: 82px;
-  margin: 0;
-  padding: 13px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface-sunken);
-}
-.summary-timing-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 13px;
-  color: var(--link);
-  border: 1px solid var(--accent-line);
-  border-radius: 9px;
-  background: #10172a;
-}
-.summary-timing-note svg {
-  flex: 0 0 auto;
-  margin-top: 2px;
-}
-.summary-timing-note p {
-  display: grid;
-  gap: 3px;
-  margin: 0;
-  font-size: var(--fs-xs);
-}
-.summary-timing-note span {
-  color: var(--faint);
-  line-height: 1.5;
-}
-.notification-preferences {
-  border-top: 1px solid var(--line);
-  margin-top: 6px;
-  padding-top: 16px;
-}
-.notification-preferences > p {
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  margin: 0 0 12px;
-}
-.notification-preferences > p b {
-  color: var(--text);
 }
 .permission-box {
   display: flex;
@@ -1955,11 +1831,6 @@ button {
   margin-top: -6px;
   padding-top: 20px;
 }
-.form-feedback {
-  display: grid;
-  gap: 8px;
-  margin-top: 16px;
-}
 .action-feedback {
   border: 1px solid var(--good-line);
   background: var(--good-bg);
@@ -1973,81 +1844,10 @@ button {
   background: var(--bad-bg);
   color: var(--bad-text);
 }
-.advanced-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: flex-start;
-  gap: 12px;
-  padding-top: 20px;
-}
-.advanced-action {
-  display: grid;
-  gap: 8px;
-}
-.advanced-actions a {
-  text-decoration: none;
-  min-height: 42px;
-  justify-content: center;
-}
 .save-message {
   color: var(--good);
   font-size: var(--fs-xs);
   margin: 0 0 12px;
-}
-.settings-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-  gap: 12px;
-  padding: 20px 0;
-}
-.settings-summary > div,
-.integration-provider {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  border: 1px solid var(--line);
-  background: var(--surface-input);
-  border-radius: 8px;
-  padding: 13px;
-}
-.settings-summary > div {
-  flex-direction: column;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.settings-summary small,
-.integration-provider small,
-.settings-note {
-  color: var(--muted);
-  font-size: var(--fs-xs);
-}
-.settings-note {
-  margin: 12px 0 0;
-}
-.integration-provider span {
-  display: grid;
-  gap: 4px;
-}
-.integration-provider + .integration-provider {
-  margin-top: 8px;
-}
-.notification-option {
-  border: 1px solid var(--line);
-  background: var(--surface-sunken);
-  border-radius: 9px;
-  padding: 18px;
-  margin-bottom: 14px;
-}
-.notification-option .check {
-  margin-bottom: 14px;
-}
-.notification-test {
-  margin-left: auto;
-}
-.notification-test-action {
-  display: grid;
-  justify-items: end;
-  gap: 8px;
 }
 /* A configured app, folder or scan as one line that opens its form underneath. */
 .settings-title.with-action {
@@ -2201,6 +2001,126 @@ button {
 }
 .settings-row-body .input-action label {
   margin: 0;
+}
+/* One setting as a line without a form: a value, a button or a switch at the right. */
+.setting-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 13px 16px;
+}
+.setting-line + .setting-line,
+.setting-line + .settings-row,
+.settings-row + .setting-line {
+  border-top: 1px solid var(--line);
+}
+.setting-line-text {
+  display: grid;
+  flex: 1 1 190px;
+  gap: 2px;
+  min-width: 0;
+}
+.setting-line-text b,
+.settings-card .setting-line-text label {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 700;
+}
+.setting-line-text small {
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.setting-line-text .is-low {
+  color: var(--warn-text);
+}
+.setting-line-control {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+.setting-line-control strong {
+  font-size: var(--fs-sm);
+}
+.threshold {
+  display: grid;
+  grid-template-columns: 78px 34px;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.settings-card input[type="checkbox"].switch {
+  position: relative;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 24px;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-input);
+  appearance: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease;
+}
+.settings-card input[type="checkbox"].switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch:checked::before {
+  background: #fff;
+  transform: translateX(16px);
+}
+@media (forced-colors: active) {
+  .switch::before {
+    background: ButtonText;
+  }
+  .switch:checked::before {
+    background: Highlight;
+  }
+}
+.settings-card .settings-list-form {
+  padding-top: 0;
+}
+.settings-list-form > .action-feedback {
+  margin-top: 16px;
+}
+.settings-list-form > .form-actions,
+.settings-row-body .form-actions {
+  align-items: center;
+  margin-top: 0;
+}
+.settings-rows.inner {
+  margin-top: 12px;
+}
+.settings-row-body .field-grid > .settings-field > label {
+  margin: 0;
+}
+.settings-row-body .field-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.settings-row-body .action-feedback {
+  margin-top: 10px;
+}
+.settings-row-body .field-note {
+  margin-top: 10px;
 }
 .row-actions {
   flex-wrap: wrap;
@@ -2617,9 +2537,6 @@ button.danger {
     grid-template-columns: 180px minmax(0, 1fr);
     gap: 16px;
   }
-  .settings-control-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 @media (max-width: 720px) {
   .app-shell {
@@ -2664,9 +2581,6 @@ button.danger {
   .server-pill {
     display: none;
   }
-  .settings-summary {
-    grid-template-columns: 1fr;
-  }
   .range-tabs {
     overflow: auto;
   }
@@ -2700,10 +2614,7 @@ button.danger {
   }
   .field-grid,
   .field-grid.three,
-  .credential-field,
-  .settings-control-grid,
-  .settings-toggle-grid,
-  .advanced-actions {
+  .credential-field {
     grid-template-columns: 1fr;
   }
   .app-choice {
@@ -2713,20 +2624,23 @@ button.danger {
     grid-template-columns: 34px minmax(0, 1fr) 18px;
     padding: 12px;
   }
-  .settings-row-state {
+  .settings-row-head .settings-row-state {
     grid-row: 2;
     grid-column: 2;
+  }
+  .setting-line {
+    padding: 12px;
+  }
+  .settings-row-icon + .setting-line-text + .setting-line-control {
+    margin-left: 48px;
+  }
+  .setting-line-control:has(.threshold) {
+    flex: 1 0 100%;
+    justify-content: space-between;
   }
   .settings-row-chevron {
     grid-row: 1;
     grid-column: 3;
-  }
-  .settings-section-heading {
-    display: grid;
-    gap: 6px;
-  }
-  .settings-section-heading p {
-    text-align: left;
   }
   .credential-field > button {
     justify-self: start;
@@ -2902,13 +2816,12 @@ button.danger {
   background: var(--good);
 }
 .security-card .mfa-form,
-.mfa-recovery,
-.mfa-management {
+.mfa-recovery {
   margin-top: 22px;
   padding: 22px;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  background: linear-gradient(120deg, var(--surface-raised), var(--surface-input));
+  border-radius: 9px;
+  background: var(--surface-sunken);
 }
 .security-card .mfa-form {
   gap: 18px;
@@ -2928,22 +2841,12 @@ button.danger {
   color: var(--text);
 }
 .security-card .mfa-form p,
-.mfa-recovery p,
-.mfa-management p {
+.mfa-recovery p {
   margin: 0;
   max-width: 64ch;
   color: var(--text-2);
   font-size: var(--fs-xs);
   line-height: 1.65;
-}
-.mfa-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--accent-text);
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 1.1px;
 }
 .mfa-steps {
   display: flex;
@@ -3059,25 +2962,6 @@ button.danger {
   font-size: var(--fs-xs);
   overflow-wrap: anywhere;
 }
-.mfa-management-summary {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-}
-.mfa-feature-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--good-bg);
-  color: var(--good-text);
-}
-.mfa-management .mfa-actions {
-  margin-top: 18px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line-strong);
-}
 /* Collapse by the card's own width: the Settings sidebar narrows it on tablets. */
 @container mfa (max-width: 640px) {
   .security-card .mfa-form.is-starting,
@@ -3099,8 +2983,7 @@ button.danger {
     margin: 0 auto;
   }
   .security-card .mfa-form,
-  .mfa-recovery,
-  .mfa-management {
+  .mfa-recovery {
     padding: 16px;
   }
   .mfa-recovery ul {

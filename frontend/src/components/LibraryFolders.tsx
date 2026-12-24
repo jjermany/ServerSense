@@ -1,10 +1,11 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Clapperboard, Folder, Library, LoaderCircle, Plus, Save, Trash2, Tv } from "lucide-react";
 import { api } from "../api";
 import { nonCredentialInput } from "../autofill";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import { ActionFeedback } from "./ActionFeedback";
+import FolderPicker from "./FolderPicker";
 import SettingsRow from "./SettingsRow";
 import { Card } from "./UI";
 import { useActionStatus } from "./useActionStatus";
@@ -18,105 +19,12 @@ export type LibraryConfig = {
   file_count?: number | null;
   library_display?: string | null;
 };
-type DirectoryListing = {
-  path: string | null;
-  parent: string | null;
-  selectable: boolean;
-  directories: Array<{ name: string; path: string }>;
-  truncated: boolean;
-};
 
 const MAX_FOLDERS = 8;
 const plural = (value: number, noun: string) =>
   `${value.toLocaleString()} ${noun}${value === 1 ? "" : "s"}`;
 const sameRoot = (left: LibraryRoot | undefined, right: LibraryRoot) =>
   left?.name === right.name && left.path === right.path && left.kind === right.kind;
-
-function FolderPicker({ start, onChoose, onClose }: {
-  start?: string;
-  onChoose: (path: string) => void;
-  onClose: () => void;
-}) {
-  const [listing, setListing] = useState<DirectoryListing>();
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [target, setTarget] = useState(start);
-  const panel = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let current = true;
-    const query = target ? `?path=${encodeURIComponent(target)}` : "";
-    void (async () => {
-      try {
-        const next = await api<DirectoryListing>(`/api/settings/media-libraries/directories${query}`);
-        if (!current) return;
-        setListing(next);
-        setError("");
-      } catch (reason) {
-        if (!current) return;
-        setListing(undefined);
-        setError(reason instanceof Error ? reason.message : "Folders could not be listed.");
-      }
-      setLoading(false);
-    })();
-    return () => { current = false; };
-  }, [target]);
-  useEffect(() => {
-    panel.current?.scrollIntoView?.({ block: "nearest" });
-    panel.current?.focus();
-  }, [listing, error]);
-
-  const open = (path?: string) => {
-    if (path === target) return;
-    setLoading(true);
-    setTarget(path);
-  };
-  return (
-    <div
-      ref={panel}
-      className="library-picker"
-      role="dialog"
-      aria-label="Choose library folder"
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
-    >
-      <div className="library-picker-bar">
-        <span>
-          <strong>Choose library folder</strong>
-          <b>{listing?.path ?? "Available folders"}</b>
-        </span>
-        <button className="secondary" type="button" onClick={onClose}>Close</button>
-      </div>
-      {loading && <p className="muted">Loading folders…</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {(listing?.path || listing?.parent || error) && (
-        <div className="form-actions">
-          <button className="secondary" type="button" disabled={loading} onClick={() => open()}>Available folders</button>
-          {listing?.parent && (
-            <button className="secondary" type="button" disabled={loading} onClick={() => open(listing.parent ?? undefined)}>
-              Up one folder
-            </button>
-          )}
-        </div>
-      )}
-      <div className="library-picker-list">
-        {(listing?.directories ?? []).map((directory) => (
-          <button className="secondary" type="button" key={directory.path} disabled={loading} onClick={() => open(directory.path)}>
-            <Folder size={16} /> {directory.name}
-          </button>
-        ))}
-      </div>
-      {listing?.truncated && <p className="muted">Only the first folders in this directory are listed.</p>}
-      {listing?.selectable && listing.path && (
-        <button className="primary" type="button" disabled={loading} onClick={() => listing.path && onChoose(listing.path)}>
-          Use this folder
-        </button>
-      )}
-    </div>
-  );
-}
 
 export default function LibraryFolders({
   initialConfig,
@@ -240,6 +148,8 @@ export default function LibraryFolders({
                   </div>
                   {picking && openIndex === index && (
                     <FolderPicker
+                      endpoint="/api/settings/media-libraries/directories"
+                      title="Choose library folder"
                       start={root.path || undefined}
                       onClose={() => setPicking(false)}
                       onChoose={(path) => {

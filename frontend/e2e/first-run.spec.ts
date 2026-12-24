@@ -124,13 +124,17 @@ test("fresh installation completes every setup stage and serves the application"
     await route.fulfill({ json: { models: [] } });
   });
   await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("codex");
+  const openAIRow = (name: string) => page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+  await openAIRow("ChatGPT account");
   await expect(page.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
   await expect(page.locator('input[name="endpoint"][type="url"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Sign in with ChatGPT" }).click();
   await expect(page.getByText("TEST-1234", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel sign-in" }).click();
   await expect(page.getByText("TEST-1234", { exact: true })).toHaveCount(0);
+  await openAIRow("Main model");
   await page.getByRole("combobox", { name: "Model", exact: true }).selectOption("gpt-5.4");
+  await openAIRow("Fallback model");
   await page.locator('select[name="fallback_provider"]').selectOption("ollama");
   await page.getByLabel("Fallback model", { exact: true }).fill("llama-backup");
   await page.getByLabel("Fallback endpoint").fill("http://ollama.test:11434");
@@ -143,16 +147,20 @@ test("fresh installation completes every setup stage and serves the application"
   ]);
   await saveAISettings();
   await expect(page.getByText("AI settings saved securely.")).toBeVisible();
+  await openAIRow("Main model");
   // Reasoning appears once the saved model reports reasoning options.
   await page.getByRole("combobox", { name: "Reasoning", exact: true }).selectOption("high");
   await saveAISettings();
   await page.reload();
+  await openAIRow("Main model");
   await expect(page.getByRole("combobox", { name: "Model", exact: true })).toHaveValue("gpt-5.4");
   await expect(page.locator('select[name="fallback_provider"]')).toHaveValue("ollama");
   await expect(page.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveValue("high");
+  await openAIRow("Fallback model");
   await expect(page.getByLabel("Fallback model", { exact: true })).toHaveValue("llama-backup");
   // With a model configured every SENSE question goes to it; this UI test never signs in
   // to a live account, so switch back to built-in mode to check the no-model answers.
+  await openAIRow("Main model");
   await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("disabled");
   await saveAISettings();
   await page.getByRole("link", { name: "Storage", exact: true }).click();

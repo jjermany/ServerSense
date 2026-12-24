@@ -1,17 +1,14 @@
-import { nonCredentialInput } from "../autofill";
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Bell,
+  BellRing,
   Bot,
-  CheckCircle2,
-  Database,
-  Download,
   LoaderCircle,
   Plug,
-  Save,
   ShieldCheck,
   SlidersHorizontal,
+  Wrench,
 } from "lucide-react";
 import { api } from "../api";
 import { Card, PageHeader } from "../components/UI";
@@ -20,103 +17,21 @@ import SenseAISettings from "../components/SenseAISettings";
 import LibraryFolders, { type LibraryConfig } from "../components/LibraryFolders";
 import MediaIntegrations, { type IntegrationsConfig } from "../components/MediaIntegrations";
 import StorageScanSettings from "../components/StorageScanSettings";
-import { ActionFeedback, type ActionStatus } from "../components/ActionFeedback";
-import { useActionStatus } from "../components/useActionStatus";
+import AlertSettings from "../components/AlertSettings";
+import GeneralSettings, { type GeneralConfig } from "../components/GeneralSettings";
+import MaintenanceSettings from "../components/MaintenanceSettings";
+import NotificationSettings from "../components/NotificationSettings";
+import type { AlertConfig } from "../components/alertConfig";
 import type { AIConfig, ShareUsageConfig } from "../types";
-import { useTimeZone } from "../timeZoneContext";
-type AlertConfig = {
-  free_percent_threshold: number;
-  forecast_days_threshold: number;
-  temperature_c_threshold: number;
-  notify_storage_low: boolean;
-  notify_forecast_low: boolean;
-  notify_disk_smart: boolean;
-  notify_disk_temperature: boolean;
-  notify_container_stopped: boolean;
-  notify_sense_jobs: boolean;
-  notify_ai_errors: boolean;
-  webhook_enabled: boolean;
-  webhook_configured: boolean;
-  discord_enabled: boolean;
-  discord_webhook_url_configured: boolean;
-  pushover_enabled: boolean;
-  pushover_user_key_configured: boolean;
-  pushover_app_token_configured: boolean;
-  email_enabled: boolean;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_security: "starttls" | "tls" | "none";
-  smtp_username_configured: boolean;
-  smtp_password_configured: boolean;
-  email_from: string;
-  email_to: string;
-};
-type GeneralConfig = {
-  server_name?: string;
-  demo_mode?: boolean;
-  timezone: string;
-  timezone_source: "environment" | "settings" | "default" | "invalid_environment";
-  timezone_configurable: boolean;
-  timezone_warning?: string | null;
-};
-const alertProviderValues = (alerts: AlertConfig) => ({
-  notify_storage_low: alerts.notify_storage_low,
-  notify_forecast_low: alerts.notify_forecast_low,
-  notify_disk_smart: alerts.notify_disk_smart,
-  notify_disk_temperature: alerts.notify_disk_temperature,
-  notify_container_stopped: alerts.notify_container_stopped,
-  notify_sense_jobs: alerts.notify_sense_jobs,
-  notify_ai_errors: alerts.notify_ai_errors,
-  webhook_enabled: alerts.webhook_enabled,
-  discord_enabled: alerts.discord_enabled,
-  pushover_enabled: alerts.pushover_enabled,
-  email_enabled: alerts.email_enabled,
-  smtp_host: alerts.smtp_host,
-  smtp_port: alerts.smtp_port,
-  smtp_security: alerts.smtp_security,
-  email_from: alerts.email_from,
-  email_to: alerts.email_to,
-});
-const secretPlaceholder = (configured: boolean, empty: string) =>
-  configured ? "Configured — leave blank to keep" : empty;
 
-function TestNotificationButton({
-  label,
-  status,
-  onTest,
-}: {
-  label: string;
-  status?: ActionStatus;
-  onTest: (provider: string) => Promise<void>;
-}) {
-  const providerName = label.charAt(0).toUpperCase() + label.slice(1);
-  return (
-    <div className="notification-test-action">
-      <button
-        type="button"
-        className="secondary notification-test"
-        onClick={() => void onTest(label)}
-        disabled={status?.phase === "pending"}
-      >
-        {status?.phase === "pending" && (
-          <LoaderCircle className="spin" size={16} />
-        )}
-        {status?.phase === "pending"
-          ? `Testing ${providerName}…`
-          : `Test ${providerName}`}
-      </button>
-      <ActionFeedback status={status} />
-    </div>
-  );
-}
 const settingsSections = [
   { id: "monitoring", label: "General", description: "Server & display", icon: <SlidersHorizontal /> },
   { id: "security", label: "Security", description: "Account & MFA", icon: <ShieldCheck /> },
   { id: "ai", label: "SENSE AI", description: "Models & features", icon: <Bot /> },
-  { id: "alerts", label: "Alerts", description: "Thresholds & categories", icon: <Bell /> },
-  { id: "notifications", label: "Notifications", description: "Delivery providers", icon: <Bell /> },
+  { id: "alerts", label: "Alerts", description: "Rules & thresholds", icon: <Bell /> },
+  { id: "notifications", label: "Notifications", description: "Delivery providers", icon: <BellRing /> },
   { id: "integrations", label: "Integrations", description: "Media & storage scans", icon: <Plug /> },
-  { id: "advanced", label: "Maintenance", description: "Backups & diagnostics", icon: <Database /> },
+  { id: "advanced", label: "Maintenance", description: "Backups & diagnostics", icon: <Wrench /> },
 ];
 const sectionFromHash = () => {
   const hash = window.location.hash.slice(1);
@@ -125,14 +40,12 @@ const sectionFromHash = () => {
 };
 
 export default function SettingsPage() {
-  const { setTimeZone } = useTimeZone();
   const [config, setConfig] = useState<AIConfig>();
   const [alerts, setAlerts] = useState<AlertConfig>();
   const [general, setGeneral] = useState<GeneralConfig>();
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
   const [libraries, setLibraries] = useState<LibraryConfig>();
   const [shareUsage, setShareUsage] = useState<ShareUsageConfig>();
-  const { actions, runAction } = useActionStatus();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
   const [activeSection, setActiveSection] = useState(sectionFromHash);
@@ -213,113 +126,6 @@ export default function SettingsPage() {
       </div>
     );
   }
-  const saveAlerts = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    const raw = Object.fromEntries(form);
-    await runAction(
-      "alerts-save",
-      "Saving alert thresholds…",
-      async () => {
-        const updated = await api<AlertConfig>("/api/settings/alerts", {
-          method: "PUT",
-          body: JSON.stringify({
-            ...alertProviderValues(alerts),
-            free_percent_threshold: Number(raw.free_percent_threshold),
-            forecast_days_threshold: Number(raw.forecast_days_threshold),
-            temperature_c_threshold: Number(raw.temperature_c_threshold),
-            notify_storage_low: form.get("notify_storage_low") === "on",
-            notify_forecast_low: form.get("notify_forecast_low") === "on",
-            notify_disk_smart: form.get("notify_disk_smart") === "on",
-            notify_disk_temperature:
-              form.get("notify_disk_temperature") === "on",
-            notify_container_stopped:
-              form.get("notify_container_stopped") === "on",
-            notify_sense_jobs: form.get("notify_sense_jobs") === "on",
-            notify_ai_errors: form.get("notify_ai_errors") === "on",
-            webhook_enabled: alerts.webhook_enabled,
-          }),
-        });
-        setAlerts(updated);
-        return updated;
-      },
-      "Alert thresholds saved securely.",
-    );
-  };
-  const saveTimezone = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    await runAction(
-      "timezone-save",
-      "Saving timezone…",
-      async () => {
-        const updated = await api<GeneralConfig>("/api/settings/general", {
-          method: "PUT",
-          body: JSON.stringify({ timezone: form.get("timezone") }),
-        });
-        setGeneral(updated);
-        setTimeZone(updated.timezone);
-        return updated;
-      },
-      "Timezone saved.",
-    );
-  };
-  const saveWebhook = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    await runAction(
-      "integrations-save",
-      "Saving integrations…",
-      async () => {
-        const updated = await api<AlertConfig>("/api/settings/alerts", {
-          method: "PUT",
-          body: JSON.stringify({
-        ...alertProviderValues(alerts),
-        free_percent_threshold: alerts.free_percent_threshold,
-        forecast_days_threshold: alerts.forecast_days_threshold,
-        temperature_c_threshold: alerts.temperature_c_threshold,
-        webhook_enabled: form.get("webhook_enabled") === "on",
-        webhook_url: form.get("webhook_url"),
-        discord_enabled: form.get("discord_enabled") === "on",
-        discord_webhook_url: form.get("discord_webhook_url"),
-        pushover_enabled: form.get("pushover_enabled") === "on",
-        pushover_user_key: form.get("pushover_user_key"),
-        pushover_app_token: form.get("pushover_app_token"),
-        email_enabled: form.get("email_enabled") === "on",
-        smtp_host: form.get("smtp_host"),
-        smtp_port: Number(form.get("smtp_port")),
-        smtp_security: form.get("smtp_security"),
-        smtp_username: form.get("smtp_username"),
-        smtp_password: form.get("smtp_password"),
-        email_from: form.get("email_from"),
-        email_to: form.get("email_to"),
-          }),
-        });
-        setAlerts(updated);
-        return updated;
-      },
-      "Notification providers saved securely.",
-    );
-  };
-  const testNotification = async (provider: string) => {
-    await runAction(
-      `notification-test-${provider}`,
-      `Testing ${provider}…`,
-      () =>
-        api<{ detail: string }>(`/api/settings/alerts/test/${provider}`, {
-          method: "POST",
-        }),
-      (result) => result.detail,
-    );
-  };
-  const createBackup = async () => {
-    await runAction(
-      "backup",
-      "Creating backup…",
-      () => api<{ filename: string }>("/api/system/backup", { method: "POST" }),
-      (result) => `Backup created: ${result.filename}`,
-    );
-  };
   return (
     <div className="page settings-page">
       <PageHeader eyebrow="CONFIGURATION" title="Settings">
@@ -345,428 +151,9 @@ export default function SettingsPage() {
         <div className="settings-stack">
           <div hidden={activeSection !== "security"} role="region" aria-label="Security settings"><SecuritySettings active={activeSection === "security"} /></div>
           <SenseAISettings config={config} onConfigChange={setConfig} hidden={activeSection !== "ai"} />
-          <Card className="settings-card" hidden={activeSection !== "alerts"} aria-label="Alert settings">
-            <span id="alerts" />
-            <div className="settings-title">
-              <span>
-                <Bell />
-              </span>
-              <div>
-                <h2>Alert thresholds</h2>
-                <p>
-                  Choose when alerts are created and which ones are sent to your
-                  notification providers.
-                </p>
-              </div>
-            </div>
-            <form {...nonCredentialInput} onSubmit={saveAlerts}>
-              <div className="field-grid three">
-                <label>
-                  Free storage threshold (%)
-                  <input {...nonCredentialInput}
-                    name="free_percent_threshold"
-                    type="number"
-                    min="1"
-                    max="50"
-                    defaultValue={alerts.free_percent_threshold}
-                  />
-                </label>
-                <label>
-                  Notify before projected exhaustion (days)
-                  <input {...nonCredentialInput}
-                    name="forecast_days_threshold"
-                    type="number"
-                    min="1"
-                    max="3650"
-                    defaultValue={alerts.forecast_days_threshold}
-                  />
-                </label>
-                <label>
-                  Disk temperature (°C)
-                  <input {...nonCredentialInput}
-                    name="temperature_c_threshold"
-                    type="number"
-                    min="30"
-                    max="90"
-                    defaultValue={alerts.temperature_c_threshold}
-                  />
-                </label>
-              </div>
-              <div className="notification-preferences">
-                <p>
-                  <b>Notification categories</b>
-                  <br />
-                  Monitoring alerts are always recorded. Uncheck a category to keep
-                  it out of webhook, Discord, Pushover, and email delivery.
-                </p>
-                <div className="field-grid">
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_storage_low"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_storage_low}
-                    />
-                    <span>Low free storage</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_forecast_low"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_forecast_low}
-                    />
-                    <span>Projected storage exhaustion</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_disk_smart"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_disk_smart}
-                    />
-                    <span>SMART warnings and failures</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_disk_temperature"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_disk_temperature}
-                    />
-                    <span>High disk temperature</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_container_stopped"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_container_stopped}
-                    />
-                    <span>Containers stopped over 10 minutes</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_sense_jobs"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_sense_jobs}
-                    />
-                    <span>Long-running SENSE job results</span>
-                  </label>
-                  <label className="check">
-                    <input {...nonCredentialInput}
-                      name="notify_ai_errors"
-                      type="checkbox"
-                      defaultChecked={alerts.notify_ai_errors}
-                    />
-                    <span>AI errors</span>
-                  </label>
-                </div>
-              </div>
-              <ActionFeedback status={actions["alerts-save"]} />
-              <div className="form-actions">
-                <button
-                  className="primary"
-                  disabled={actions["alerts-save"]?.phase === "pending"}
-                >
-                  {actions["alerts-save"]?.phase === "pending" ? (
-                    <LoaderCircle className="spin" size={16} />
-                  ) : (
-                    <Save size={16} />
-                  )}
-                  {actions["alerts-save"]?.phase === "pending"
-                    ? "Saving…"
-                    : "Save alert preferences"}
-                </button>
-              </div>
-            </form>
-          </Card>
-          <Card className="settings-card" hidden={activeSection !== "monitoring"} aria-label="General settings">
-            <span id="monitoring" />
-            <div className="settings-title">
-              <span>
-                <SlidersHorizontal />
-              </span>
-              <div>
-                <h2>General &amp; monitoring</h2>
-                <p>Review the collection mode selected during first-launch setup.</p>
-              </div>
-            </div>
-            <div className="settings-summary">
-              <div>
-                <small>SERVER</small>
-                <b>{general.server_name || "ServerSense Host"}</b>
-              </div>
-              <div>
-                <small>COLLECTION MODE</small>
-                <b>{general.demo_mode ? "Demo data" : "Live monitoring"}</b>
-              </div>
-              <div>
-                <small>TIMEZONE</small>
-                <b>{general.timezone}</b>
-              </div>
-            </div>
-            {general.timezone_warning && (
-              <div className="form-error">{general.timezone_warning}</div>
-            )}
-            {general.timezone_configurable ? (
-              <form {...nonCredentialInput} onSubmit={saveTimezone}>
-                <label>
-                  Display timezone
-                  <input {...nonCredentialInput}
-                    name="timezone"
-                    defaultValue={general.timezone}
-                    placeholder="America/Chicago"
-                    required
-                  />
-                  <small>
-                    Use an IANA timezone name. This fallback is available because the
-                    container TZ variable is not set.
-                  </small>
-                </label>
-                <ActionFeedback status={actions["timezone-save"]} />
-                <div className="form-actions">
-                  <button
-                    className="primary"
-                    disabled={actions["timezone-save"]?.phase === "pending"}
-                  >
-                    <Save size={16} />
-                    Save timezone
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <p className="settings-note">
-                Display timezone is controlled by the container <code>TZ</code> variable.
-              </p>
-            )}
-            <div className="permission-box">
-              <CheckCircle2 />
-              <div>
-                <b>Monitoring is independent of SENSE AI</b>
-                <p>
-                  Collection, forecasts, and deterministic alerts continue when
-                  the AI provider is disabled or unavailable.
-                </p>
-              </div>
-            </div>
-            <p className="settings-note">
-              Monitoring mode is locked after setup so demo and live telemetry
-              cannot be mixed in the same database.
-            </p>
-          </Card>
-          <Card className="settings-card" hidden={activeSection !== "notifications"} aria-label="Notification settings">
-            <span id="notifications" />
-            <div className="settings-title">
-              <span>
-                <Plug />
-              </span>
-              <div>
-                <h2>Notification delivery</h2>
-                <p>Choose where alerts and SENSE job results are delivered. Save provider details before testing.</p>
-              </div>
-            </div>
-            <form {...nonCredentialInput} onSubmit={saveWebhook}>
-              <div className="notification-option">
-                <label className="check">
-                  <input {...nonCredentialInput}
-                    name="webhook_enabled"
-                    type="checkbox"
-                    defaultChecked={alerts.webhook_enabled}
-                  />
-                  <span>
-                    <b>Generic webhook</b>
-                    <small>Send each alert as structured JSON.</small>
-                  </span>
-                </label>
-                <label>
-                  Webhook URL
-                  <input {...nonCredentialInput}
-                    name="webhook_url"
-                    type="url"
-                    placeholder={secretPlaceholder(
-                      alerts.webhook_configured,
-                      "https://example.com/webhook",
-                    )}
-                  />
-                </label>
-                <TestNotificationButton
-                  label="webhook"
-                  status={actions["notification-test-webhook"]}
-                  onTest={testNotification}
-                />
-              </div>
-              <div className="notification-option">
-                <label className="check">
-                  <input {...nonCredentialInput}
-                    name="discord_enabled"
-                    type="checkbox"
-                    defaultChecked={alerts.discord_enabled}
-                  />
-                  <span>
-                    <b>Discord</b>
-                    <small>Post a formatted alert embed to a Discord channel.</small>
-                  </span>
-                </label>
-                <label>
-                  Discord webhook URL
-                  <input {...nonCredentialInput}
-                    name="discord_webhook_url"
-                    type="url"
-                    placeholder={secretPlaceholder(
-                      alerts.discord_webhook_url_configured,
-                      "https://discord.com/api/webhooks/…",
-                    )}
-                  />
-                </label>
-                <TestNotificationButton
-                  label="discord"
-                  status={actions["notification-test-discord"]}
-                  onTest={testNotification}
-                />
-              </div>
-              <div className="notification-option">
-                <label className="check">
-                  <input {...nonCredentialInput}
-                    name="pushover_enabled"
-                    type="checkbox"
-                    defaultChecked={alerts.pushover_enabled}
-                  />
-                  <span>
-                    <b>Pushover</b>
-                    <small>Send alerts through your Pushover application.</small>
-                  </span>
-                </label>
-                <div className="field-grid">
-                  <label>
-                    User key
-                    <input {...nonCredentialInput}
-                      name="pushover_user_key"
-                      type="password"
-
-                      placeholder={secretPlaceholder(
-                        alerts.pushover_user_key_configured,
-                        "Pushover user key",
-                      )}
-                    />
-                  </label>
-                  <label>
-                    Application token
-                    <input {...nonCredentialInput}
-                      name="pushover_app_token"
-                      type="password"
-
-                      placeholder={secretPlaceholder(
-                        alerts.pushover_app_token_configured,
-                        "Application API token",
-                      )}
-                    />
-                  </label>
-                </div>
-                <TestNotificationButton
-                  label="pushover"
-                  status={actions["notification-test-pushover"]}
-                  onTest={testNotification}
-                />
-              </div>
-              <div className="notification-option">
-                <label className="check">
-                  <input {...nonCredentialInput}
-                    name="email_enabled"
-                    type="checkbox"
-                    defaultChecked={alerts.email_enabled}
-                  />
-                  <span>
-                    <b>Email</b>
-                    <small>Deliver alert messages through an SMTP server.</small>
-                  </span>
-                </label>
-                <div className="field-grid three">
-                  <label>
-                    SMTP host
-                    <input {...nonCredentialInput} name="smtp_host" defaultValue={alerts.smtp_host} />
-                  </label>
-                  <label>
-                    Port
-                    <input {...nonCredentialInput}
-                      name="smtp_port"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      defaultValue={alerts.smtp_port}
-                    />
-                  </label>
-                  <label>
-                    Security
-                    <select name="smtp_security" defaultValue={alerts.smtp_security}>
-                      <option value="starttls">STARTTLS</option>
-                      <option value="tls">TLS / SSL</option>
-                      <option value="none">None</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="field-grid">
-                  <label>
-                    SMTP username
-                    <input {...nonCredentialInput}
-                      name="smtp_username"
-                      placeholder={secretPlaceholder(
-                        alerts.smtp_username_configured,
-                        "Optional username",
-                      )}
-
-                    />
-                  </label>
-                  <label>
-                    SMTP password
-                    <input {...nonCredentialInput}
-                      name="smtp_password"
-                      type="password"
-                      placeholder={secretPlaceholder(
-                        alerts.smtp_password_configured,
-                        "Optional password",
-                      )}
-
-                    />
-                  </label>
-                </div>
-                <div className="field-grid">
-                  <label>
-                    From address
-                    <input {...nonCredentialInput}
-                      name="email_from"
-                      type="email"
-                      defaultValue={alerts.email_from}
-                    />
-                  </label>
-                  <label>
-                    To address
-                    <input {...nonCredentialInput}
-                      name="email_to"
-                      type="email"
-                      defaultValue={alerts.email_to}
-                    />
-                  </label>
-                </div>
-                <TestNotificationButton
-                  label="email"
-                  status={actions["notification-test-email"]}
-                  onTest={testNotification}
-                />
-              </div>
-              <ActionFeedback status={actions["integrations-save"]} />
-              <div className="form-actions">
-                <button
-                  className="primary"
-                  disabled={actions["integrations-save"]?.phase === "pending"}
-                >
-                  {actions["integrations-save"]?.phase === "pending" ? (
-                    <LoaderCircle className="spin" size={16} />
-                  ) : (
-                    <Save size={16} />
-                  )}
-                  {actions["integrations-save"]?.phase === "pending"
-                    ? "Saving…"
-                    : "Save notification providers"}
-                </button>
-              </div>
-            </form>
-          </Card>
+          <AlertSettings config={alerts} onConfigChange={setAlerts} active={activeSection === "alerts"} />
+          <GeneralSettings config={general} onConfigChange={setGeneral} active={activeSection === "monitoring"} />
+          <NotificationSettings config={alerts} onConfigChange={setAlerts} active={activeSection === "notifications"} />
           <MediaIntegrations initialConfig={integrations} active={activeSection === "integrations"} />
           <LibraryFolders
             initialConfig={libraries}
@@ -778,44 +165,7 @@ export default function SettingsPage() {
             active={activeSection === "integrations"}
             demoMode={Boolean(general.demo_mode)}
           />
-          <Card className="settings-card" hidden={activeSection !== "advanced"} aria-label="Maintenance settings">
-            <span id="advanced" />
-            <div className="settings-title">
-              <span>
-                <Database />
-              </span>
-              <div>
-                <h2>Maintenance &amp; diagnostics</h2>
-                <p>
-                  Create a consistent SQLite backup or download a sanitized
-                  diagnostic bundle.
-                </p>
-              </div>
-            </div>
-            <div className="advanced-actions">
-              <div className="advanced-action">
-                <button
-                  className="secondary"
-                  onClick={createBackup}
-                  disabled={actions.backup?.phase === "pending"}
-                >
-                  {actions.backup?.phase === "pending" ? (
-                    <LoaderCircle className="spin" size={16} />
-                  ) : (
-                    <Database size={16} />
-                  )}
-                  {actions.backup?.phase === "pending"
-                    ? "Creating backup…"
-                    : "Create backup"}
-                </button>
-                <ActionFeedback status={actions.backup} />
-              </div>
-              <a className="secondary" href="/api/system/diagnostics">
-                <Download size={16} />
-                Download diagnostics
-              </a>
-            </div>
-          </Card>
+          <MaintenanceSettings active={activeSection === "advanced"} />
         </div>
       </div>
     </div>

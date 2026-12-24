@@ -118,6 +118,8 @@ Last updated: 2026-10-21
 - [x] opt-in deletion of selected downloads (read-only by default): typed confirmation, every check repeated right before each removal, torrents removed through qBittorrent, progress, stop and skip reasons, never available to SENSE
 - [x] storage scan progress with an estimated percentage and phase in Settings and on the Storage page
 - [x] Settings → Integrations shows apps, library folders and scan settings as compact status rows that open one form at a time
+- [x] every other Settings section uses the same rows: models, ChatGPT account and AI features, notification providers saved one by one, alert thresholds beside their delivery switch, MFA, general facts and maintenance
+- [x] folder picker for the storage scan path, and a read-only storage warning that names the container mapping to change
 - [x] Settings library paths open a bounded directory picker for the signed-in administrator
 - [x] migration upgrade/downgrade/upgrade round trip
 - [x] Python and npm dependency audits report no known vulnerabilities

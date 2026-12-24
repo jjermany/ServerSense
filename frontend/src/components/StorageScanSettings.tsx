@@ -1,11 +1,12 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { HardDrive, LoaderCircle, RefreshCw, Save, SlidersHorizontal } from "lucide-react";
+import { Folder, HardDrive, LoaderCircle, RefreshCw, Save, SlidersHorizontal } from "lucide-react";
 import { api, formatBytes } from "../api";
 import { nonCredentialInput } from "../autofill";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import type { FileAccess, ShareScanInterval, ShareUsageConfig } from "../types";
 import { ActionFeedback } from "./ActionFeedback";
+import FolderPicker from "./FolderPicker";
 import ScanProgressBar from "./ScanProgressBar";
 import SettingsRow from "./SettingsRow";
 import { Card } from "./UI";
@@ -61,6 +62,7 @@ export default function StorageScanSettings({
   const { actions, runAction } = useActionStatus();
   // Nothing is configured yet, so the form is the first thing to see.
   const [open, setOpen] = useState(!initialConfig.enabled);
+  const [picking, setPicking] = useState(false);
   // A poll that started before a save or scan request must not overwrite its result.
   const revisionRef = useRef(0);
 
@@ -182,8 +184,7 @@ export default function StorageScanSettings({
       {config.storage_writable === false && (
         <p className="settings-warning">
           Deleting is allowed, but the container can only read your storage. Downloads in qBittorrent
-          can still be removed. For the others, set the /mnt path mapping to Read/Write in the
-          container settings.
+          can still be removed. For the others: {config.storage_help}
         </p>
       )}
       <ul className="settings-rows">
@@ -209,7 +210,7 @@ export default function StorageScanSettings({
               />
               <span>Enable storage usage scan</span>
             </label>
-            <div className="field-grid">
+            <div className="input-action">
               <label>
                 Storage path
                 <input
@@ -221,6 +222,27 @@ export default function StorageScanSettings({
                   required={draft.enabled}
                 />
               </label>
+              <button className="secondary" type="button" onClick={() => setPicking(true)}>
+                <Folder size={16} /> Browse
+              </button>
+            </div>
+            {picking && (
+              <FolderPicker
+                endpoint="/api/settings/share-usage/directories"
+                title="Choose storage folder"
+                start={draft.path.trim() || undefined}
+                onClose={() => setPicking(false)}
+                onChoose={(path) => {
+                  setDraft({ ...draft, path });
+                  setPicking(false);
+                }}
+              />
+            )}
+            <p className="muted field-note">
+              Map Unraid&apos;s /mnt to the container and choose /mnt, so each array disk and pool is
+              measured separately. That one mapping covers /mnt/user too. A scan wakes sleeping disks.
+            </p>
+            <div className="field-grid three">
               <label>
                 Schedule
                 <select
@@ -256,11 +278,6 @@ export default function StorageScanSettings({
                 </small>
               </label>
             </div>
-            <p className="muted">
-              Mount Unraid&apos;s /mnt and enter /mnt, so each array disk and pool is measured
-              separately. /mnt/user also works, but cannot separate the array from pools. A scan
-              wakes sleeping disks.
-            </p>
             <div className="form-actions">
               <button className="primary" disabled={saving}>
                 {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}

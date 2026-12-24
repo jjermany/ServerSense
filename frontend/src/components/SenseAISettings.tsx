@@ -1,5 +1,6 @@
-import { FormEvent, useState } from "react";
-import { Bot, CheckCircle2, LoaderCircle, PlugZap, RefreshCw, Save, Trash2 } from "lucide-react";
+import { FormEvent, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
+import { Bot, CircleUserRound, History, LifeBuoy, LoaderCircle, PlugZap, Save, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { nonCredentialInput } from "../autofill";
 import type { AIConfig, AIModelTarget } from "../types";
@@ -8,6 +9,8 @@ import CodexSettings from "./CodexSettings";
 import CodexModelPicker from "./CodexModelPicker";
 import DetectedModelPicker from "./DetectedModelPicker";
 import { ActionFeedback } from "./ActionFeedback";
+import SettingLine from "./SettingLine";
+import SettingsRow, { type RowTone } from "./SettingsRow";
 import { DetectedContext, ReasoningField } from "./ModelCapabilities";
 import { useActionStatus } from "./useActionStatus";
 import { effectiveReasoning, useModelInfo, type ModelInfoState } from "./useModelInfo";
@@ -43,6 +46,28 @@ const fallbackDraft = (config: AIConfig): Draft => ({
   apiKey: "",
   reasoning: config.fallback_reasoning_effort ?? "",
 });
+
+const PROVIDER_NAMES: Record<string, string> = {
+  ollama: "Ollama",
+  openai_compatible: "an OpenAI-compatible API",
+  codex: "ChatGPT",
+};
+const modelSummary = (model: string | null | undefined, provider: string) =>
+  `${model || "No model chosen"} through ${PROVIDER_NAMES[provider] ?? provider}`;
+const DEFAULT_REASONING = new Set(["", "default"]);
+const sameReasoning = (left: string, right: string) =>
+  left === right || (DEFAULT_REASONING.has(left) && DEFAULT_REASONING.has(right));
+const sameDraft = (left: Draft, right: Draft) =>
+  left.provider === right.provider &&
+  left.model.trim() === right.model.trim() &&
+  left.endpoint.trim() === right.endpoint.trim() &&
+  left.apiKey === right.apiKey &&
+  sameReasoning(left.reasoning, right.reasoning);
+
+const ROW_IDS = ["connection", "fallback", "account", "features", "limits"] as const;
+type RowId = (typeof ROW_IDS)[number];
+/** Links such as #ai-fallback open that row. */
+const rowFromHash = () => ROW_IDS.find((id) => window.location.hash === `#ai-${id}`);
 
 /** What the backend currently has saved for a target; discovery, model details and tests use it. */
 const savedConnection = (config: AIConfig, target: AIModelTarget) =>
@@ -104,7 +129,7 @@ function ConnectionFields({ target, config, draft, onChange, info, retryInfo, cl
             value={draft.provider}
             onChange={(event) => onChange({ provider: event.target.value })}
           >
-            <option value="disabled">{fallback ? "No fallback" : "Built-in deterministic mode"}</option>
+            <option value="disabled">{fallback ? "No fallback" : "Built-in answers, no model"}</option>
             <option value="ollama">Ollama-compatible</option>
             <option value="openai_compatible">OpenAI-compatible API</option>
             <option value="codex">Codex (ChatGPT subscription)</option>
@@ -226,6 +251,19 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
   const [proactiveInsights, setProactiveInsights] = useState(config.proactive_insights);
   const [dashboardSummaries, setDashboardSummaries] = useState(config.dashboard_summaries);
   const [infoRevision, setInfoRevision] = useState(0);
+  const [chatGPTSignedIn, setChatGPTSignedIn] = useState<boolean>();
+  // Without a model there is one thing to do here, so that row starts open.
+  const [openRow, setOpenRow] = useState<RowId | null>(
+    () => rowFromHash() ?? ((config.provider || "disabled") === "disabled" ? "connection" : null),
+  );
+  useEffect(() => {
+    const follow = () => {
+      const id = rowFromHash();
+      if (id) setOpenRow(id);
+    };
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
   const primaryInfo = useTargetModelInfo("primary", primary, config, infoRevision);
   const fallbackInfo = useTargetModelInfo("fallback", fallback, config, infoRevision);
 
@@ -263,8 +301,9 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
       async () => {
         const updated = await api<AIConfig>("/api/settings/ai", { method: "PUT", body: JSON.stringify(payload) });
         onConfigChange(updated);
-        setPrimary((current) => ({ ...current, apiKey: "" }));
-        setFallback((current) => ({ ...current, apiKey: "" }));
+        // Take over what was saved, unless it was edited again in the meantime.
+        setPrimary((current) => (current === primary ? primaryDraft(updated) : { ...current, apiKey: "" }));
+        setFallback((current) => (current === fallback ? fallbackDraft(updated) : { ...current, apiKey: "" }));
         setInfoRevision((current) => current + 1);
         window.dispatchEvent(new Event(SETTINGS_UPDATED_EVENT));
         return updated;
@@ -307,150 +346,223 @@ export default function SenseAISettings({ config, onConfigChange, hidden }: Prop
     );
   };
 
-  const testButton = (target: AIModelTarget) => {
+  const testButton = (target: AIModelTarget, unsavedConnection: boolean) => {
     const key = target === "fallback" ? "fallback-test" : "ai-test";
     const pending = actions[key]?.phase === "pending";
     return (
       <div className="ai-test-action">
-        <button type="button" className="secondary" onClick={() => void testConnection(target)} disabled={pending}>
+        <button type="button" className="secondary" onClick={() => void testConnection(target)} disabled={pending || unsavedConnection}>
           {pending ? <LoaderCircle className="spin" size={16} /> : <PlugZap size={16} />}
           {pending ? "Testing…" : target === "fallback" ? "Test fallback connection" : "Test connection"}
         </button>
+        {unsavedConnection && <span className="muted">Save before testing.</span>}
         <ActionFeedback status={actions[key]} />
       </div>
     );
   };
 
   const savePending = actions["ai-save"]?.phase === "pending";
+  const usesCodex = primary.provider === "codex" || fallback.provider === "codex";
+  const changed = {
+    connection: !sameDraft(primary, primaryDraft(config)),
+    fallback: !sameDraft(fallback, fallbackDraft(config)),
+    features:
+      proactiveInsights !== config.proactive_insights ||
+      dashboardSummaries !== config.dashboard_summaries ||
+      notifyLongJobs !== config.notify_long_running_jobs ||
+      browserNotifications !== config.browser_notifications,
+    limits:
+      Number(retention) !== config.conversation_retention_days ||
+      Number(timeout.amount) * (timeout.unit === "minutes" ? 60 : 1) !== (config.response_timeout_seconds ?? 300),
+  };
+  const unsaved = Object.values(changed).some(Boolean);
+  const featureCount = [
+    config.proactive_insights, config.dashboard_summaries, config.notify_long_running_jobs, config.browser_notifications,
+  ].filter(Boolean).length;
+  const row = (id: RowId, dirty: boolean, state: string, tone: RowTone = "neutral") => ({
+    id: `ai-${id}`,
+    state: dirty ? "Unsaved changes" : state,
+    tone: dirty ? ("warn" as const) : tone,
+    open: openRow === id,
+    onToggle: () => setOpenRow(openRow === id ? null : id),
+  });
+  const modelRow = (id: "connection" | "fallback", provider: string) =>
+    row(id, changed[id], provider === "disabled" ? "Off" : "On", provider === "disabled" ? "neutral" : "good");
+  // Shown in the model rows, because the sign-in itself is a separate row.
+  const signInHint = (provider: string) =>
+    provider === "codex" && chatGPTSignedIn === false ? (
+      <p className="model-capability-note">
+        ChatGPT is not signed in.
+        <button type="button" className="link-button" onClick={() => setOpenRow("account")}>Open ChatGPT account</button>
+      </p>
+    ) : null;
+  const primaryProvider = config.provider || "disabled";
+  const fallbackProvider = config.fallback_provider || "disabled";
   return (
     <Card className="settings-card" hidden={hidden} aria-label="SENSE AI settings">
       <span id="ai" />
-      <div className="settings-title">
-        <span>
-          <Bot />
-        </span>
+      <div className="settings-title with-action">
+        <span><Bot /></span>
         <div>
           <h2>SENSE AI</h2>
-          <p>
-            Choose the model that powers SENSE. ServerSense detects the model's context size and manages
-            tokens and timeouts for you. Monitoring and deterministic insights work without a model.
-          </p>
+          <p>Choose the model that answers your questions. Context size and token limits are managed for you.</p>
         </div>
       </div>
-      <form {...nonCredentialInput} className="settings-form" onSubmit={(event) => void submit(event)}>
-        <nav className="settings-subnav" aria-label="SENSE AI controls">
-          <a href="#ai-connection">Connection</a>
-          <a href="#ai-fallback">Fallback</a>
-          <a href="#ai-features">Features</a>
-        </nav>
-        <section id="ai-connection" className="settings-form-section">
-          <div className="settings-section-heading">
-            <div><span>01</span><h3>Model connection</h3></div>
-            <p>Select the provider and model SENSE should use. Save before testing.</p>
-          </div>
-          <ConnectionFields
-            target="primary"
-            config={config}
-            draft={primary}
-            onChange={(patch) => setPrimary((current) => ({ ...current, ...patch }))}
-            info={primaryInfo.state}
-            retryInfo={primaryInfo.retry}
-            clearKey={() => void clearKey("primary")}
-            clearPending={actions["ai-key-clear"]?.phase === "pending"}
-          />
-          {primary.provider === "disabled" ? (
-            <p className="model-capability-note">
-              SENSE answers current-telemetry questions deterministically. Choose a provider to enable AI answers.
+      <p className="muted settings-status">
+        SENSE only reads the data ServerSense collects. It cannot run commands, delete files, or
+        change Docker or Unraid. Monitoring and alerts work without a model.
+      </p>
+      <form
+        {...nonCredentialInput}
+        className="settings-list-form"
+        onSubmit={(event) => void submit(event)}
+        onInvalidCapture={(event) => {
+          // The browser cannot point at a field in a closed row, so open the first one it rejects.
+          const field = event.target as HTMLElement;
+          if (event.currentTarget.querySelector(":invalid") !== field) return;
+          const id = field.closest(".settings-row-body")?.id.replace("ai-", "");
+          if (id) flushSync(() => setOpenRow(id as RowId));
+        }}
+      >
+        <ul className="settings-rows" aria-label="SENSE AI settings">
+          <SettingsRow
+            {...modelRow("connection", primaryProvider)}
+            icon={<Bot size={18} />}
+            name="Main model"
+            detail={primaryProvider === "disabled"
+              ? "Built-in answers only, without a model"
+              : modelSummary(config.model, primaryProvider)}
+          >
+            <ConnectionFields
+              target="primary"
+              config={config}
+              draft={primary}
+              onChange={(patch) => setPrimary((current) => ({ ...current, ...patch }))}
+              info={primaryInfo.state}
+              retryInfo={primaryInfo.retry}
+              clearKey={() => void clearKey("primary")}
+              clearPending={actions["ai-key-clear"]?.phase === "pending"}
+            />
+            {signInHint(primary.provider)}
+            {primary.provider === "disabled" ? (
+              <p className="model-capability-note">
+                ServerSense answers questions about current readings itself. Choose a provider to let a model answer.
+              </p>
+            ) : (
+              testButton("primary", changed.connection)
+            )}
+            <ActionFeedback status={actions["ai-key-clear"]} />
+          </SettingsRow>
+          <SettingsRow
+            {...modelRow("fallback", fallbackProvider)}
+            icon={<LifeBuoy size={18} />}
+            name="Fallback model"
+            detail={fallbackProvider === "disabled"
+              ? "Answers when the main model is unavailable"
+              : modelSummary(config.fallback_model, fallbackProvider)}
+          >
+            <p className="muted">
+              Tried once when the main model is unavailable, rate limited, or out of allowance.
             </p>
-          ) : (
-            testButton("primary")
+            <ConnectionFields
+              target="fallback"
+              config={config}
+              draft={fallback}
+              onChange={(patch) => setFallback((current) => ({ ...current, ...patch }))}
+              info={fallbackInfo.state}
+              retryInfo={fallbackInfo.retry}
+              clearKey={() => void clearKey("fallback")}
+              clearPending={actions["fallback-clear"]?.phase === "pending"}
+            />
+            {signInHint(fallback.provider)}
+            {fallback.provider !== "disabled" && testButton("fallback", changed.fallback)}
+            <ActionFeedback status={actions["fallback-clear"]} />
+          </SettingsRow>
+          {usesCodex && (
+            <SettingsRow
+              {...row(
+                "account",
+                false,
+                chatGPTSignedIn === undefined ? "Checking" : chatGPTSignedIn ? "Connected" : "Not signed in",
+                chatGPTSignedIn === undefined ? "neutral" : chatGPTSignedIn ? "good" : "warn",
+              )}
+              icon={<CircleUserRound size={18} />}
+              name="ChatGPT account"
+              detail="Sign-in and usage for your subscription"
+            >
+              <CodexSettings onSignedInChange={setChatGPTSignedIn} />
+            </SettingsRow>
           )}
-          <ActionFeedback status={actions["ai-key-clear"]} />
-        </section>
-
-        <section id="ai-fallback" className="settings-form-section">
-          <div className="settings-section-heading">
-            <div><span>02</span><h3>Fallback model</h3></div>
-            <p>
-              Tried once if the primary provider is unavailable, rate limited, or out of allowance. Both attempts share
-              the same job limits. Save before testing.
-            </p>
-          </div>
-          <ConnectionFields
-            target="fallback"
-            config={config}
-            draft={fallback}
-            onChange={(patch) => setFallback((current) => ({ ...current, ...patch }))}
-            info={fallbackInfo.state}
-            retryInfo={fallbackInfo.retry}
-            clearKey={() => void clearKey("fallback")}
-            clearPending={actions["fallback-clear"]?.phase === "pending"}
-          />
-          {fallback.provider !== "disabled" && testButton("fallback")}
-          <ActionFeedback status={actions["fallback-clear"]} />
-        </section>
-        {(primary.provider === "codex" || fallback.provider === "codex") && <CodexSettings />}
-
-        <section id="ai-features" className="settings-form-section">
-          <div className="settings-section-heading">
-            <div><span>03</span><h3>Features</h3></div>
-            <p>Optional AI features run separately from deterministic monitoring.</p>
-          </div>
-          <div className="settings-toggle-grid">
-            <label className="check">
-              <input {...nonCredentialInput} name="proactive_insights" type="checkbox" checked={proactiveInsights} onChange={(event) => setProactiveInsights(event.target.checked)} />
-              <span><b>Explain new alerts with SENSE</b><small>Request a model explanation after deterministic alerts are safely recorded.</small></span>
-            </label>
-            <label className="check">
-              <input {...nonCredentialInput} name="dashboard_summaries" type="checkbox" checked={dashboardSummaries} onChange={(event) => setDashboardSummaries(event.target.checked)} />
-              <span><b>Add a cached AI dashboard summary</b><small>First attempt occurs within about five minutes. It needs a configured model and one storage sample.</small></span>
-            </label>
-            <label className="check">
-              <input {...nonCredentialInput} name="notify_long_running_jobs" type="checkbox" checked={notifyLongJobs} onChange={(event) => setNotifyLongJobs(event.target.checked)} />
-              <span><b>Long-running job notifications</b><small>Notify by default when a long SENSE request finishes.</small></span>
-            </label>
-            <label className="check">
-              <input {...nonCredentialInput} name="browser_notifications" type="checkbox" checked={browserNotifications} onChange={(event) => setBrowserNotifications(event.target.checked)} />
-              <span><b>Browser notifications</b><small>Allow eligible completed jobs to show a system notification.</small></span>
-            </label>
-          </div>
-          <div className="field-grid">
-            <div className="settings-field">
-              <label htmlFor="ai-retention">Conversation retention (days)</label>
-              <input {...nonCredentialInput} id="ai-retention" name="conversation_retention_days" type="number" min="1" max="365" required value={retention} onChange={(event) => setRetention(event.target.value)} />
-              <small>Older conversations and their messages are removed automatically.</small>
-            </div>
-            <div className="settings-field">
-              <label htmlFor="ai-response-timeout">AI response timeout</label>
-              <div className="timeout-row">
-                <input {...nonCredentialInput} id="ai-response-timeout" name="response_timeout" type="number" inputMode="numeric" step="1" required min={timeoutLimits[timeout.unit].min} max={timeoutLimits[timeout.unit].max} value={timeout.amount} onChange={(event) => setResponseTimeout((current) => ({ ...current, amount: event.target.value }))} />
-                <select aria-label="AI response timeout unit" value={timeout.unit} onChange={(event) => setResponseTimeout((current) => ({ ...current, unit: event.target.value as TimeoutUnit }))}>
-                  <option value="seconds">Seconds</option>
-                  <option value="minutes">Minutes</option>
-                </select>
+          <SettingsRow
+            {...row("features", changed.features, `${featureCount} of 4 on`, featureCount ? "good" : "neutral")}
+            icon={<Sparkles size={18} />}
+            name="Automatic features"
+            detail="Alert explanations, dashboard summary and answer notifications"
+          >
+            <ul className="settings-rows inner">
+              <SettingLine
+                htmlFor="proactive_insights"
+                name="Explain new alerts with SENSE"
+                detail="Adds a short explanation after an alert is recorded."
+              >
+                <input {...nonCredentialInput} className="switch" id="proactive_insights" name="proactive_insights" type="checkbox" aria-describedby="proactive_insights-detail" checked={proactiveInsights} onChange={(event) => setProactiveInsights(event.target.checked)} />
+              </SettingLine>
+              <SettingLine
+                htmlFor="dashboard_summaries"
+                name="Add a cached AI dashboard summary"
+                detail="Written every six hours, or sooner after new alerts or media activity. The first takes about five minutes to appear."
+              >
+                <input {...nonCredentialInput} className="switch" id="dashboard_summaries" name="dashboard_summaries" type="checkbox" aria-describedby="dashboard_summaries-detail" checked={dashboardSummaries} onChange={(event) => setDashboardSummaries(event.target.checked)} />
+              </SettingLine>
+              <SettingLine
+                htmlFor="notify_long_running_jobs"
+                name="Long-running job notifications"
+                detail="Tells you when a long SENSE answer is ready."
+              >
+                <input {...nonCredentialInput} className="switch" id="notify_long_running_jobs" name="notify_long_running_jobs" type="checkbox" aria-describedby="notify_long_running_jobs-detail" checked={notifyLongJobs} onChange={(event) => setNotifyLongJobs(event.target.checked)} />
+              </SettingLine>
+              <SettingLine
+                htmlFor="browser_notifications"
+                name="Browser notifications"
+                detail="Shows those notices on this device. Your browser asks for permission."
+              >
+                <input {...nonCredentialInput} className="switch" id="browser_notifications" name="browser_notifications" type="checkbox" aria-describedby="browser_notifications-detail" checked={browserNotifications} onChange={(event) => setBrowserNotifications(event.target.checked)} />
+              </SettingLine>
+            </ul>
+          </SettingsRow>
+          <SettingsRow
+            {...row(
+              "limits",
+              changed.limits,
+              `${config.conversation_retention_days} ${config.conversation_retention_days === 1 ? "day" : "days"}`,
+            )}
+            icon={<History size={18} />}
+            name="History and time limit"
+            detail="How long chats are kept and answers may take"
+          >
+            <div className="field-grid">
+              <div className="settings-field">
+                <label htmlFor="ai-retention">Conversation retention (days)</label>
+                <input {...nonCredentialInput} id="ai-retention" name="conversation_retention_days" type="number" min="1" max="365" required value={retention} onChange={(event) => setRetention(event.target.value)} />
+                <small>Older conversations and their messages are removed automatically.</small>
               </div>
-              <small>How long SENSE answers and dashboard summaries may take, from 30 seconds to 60 minutes. Increase it for slow local models.</small>
+              <div className="settings-field">
+                <label htmlFor="ai-response-timeout">AI response timeout</label>
+                <div className="timeout-row">
+                  <input {...nonCredentialInput} id="ai-response-timeout" name="response_timeout" type="number" inputMode="numeric" step="1" required min={timeoutLimits[timeout.unit].min} max={timeoutLimits[timeout.unit].max} value={timeout.amount} onChange={(event) => setResponseTimeout((current) => ({ ...current, amount: event.target.value }))} />
+                  <select aria-label="AI response timeout unit" value={timeout.unit} onChange={(event) => setResponseTimeout((current) => ({ ...current, unit: event.target.value as TimeoutUnit }))}>
+                    <option value="seconds">Seconds</option>
+                    <option value="minutes">Minutes</option>
+                  </select>
+                </div>
+                <small>From 30 seconds to 60 minutes, for answers and dashboard summaries. Increase it for slow local models.</small>
+              </div>
             </div>
-          </div>
-          <div className="summary-timing-note">
-            <RefreshCw size={16} />
-            <p><b>Summary timing</b><span>Refreshes every six hours, or after new alert/media activity once the prior summary is at least 15 minutes old. Cached summaries are shown for up to 12 hours. Use Refresh on the dashboard to bypass the schedule or retry cooldown. Interactive SENSE requests take priority.</span></p>
-          </div>
-        </section>
-        <div className="permission-box">
-          <CheckCircle2 />
-          <div>
-            <b>Read-only policy enforced</b>
-            <p>
-              SENSE can query ServerSense’s allowlisted telemetry tools. It cannot execute shell commands, change
-              Docker, delete files, or modify Unraid.
-            </p>
-          </div>
-        </div>
-        <div className="form-feedback">
-          <ActionFeedback status={actions["ai-save"]} />
-        </div>
+          </SettingsRow>
+        </ul>
+        <ActionFeedback status={unsaved && actions["ai-save"]?.phase === "success" ? undefined : actions["ai-save"]} />
         <div className="form-actions">
+          {unsaved && !savePending && <span className="settings-row-state warn">Unsaved changes</span>}
           <button className="primary" disabled={savePending}>
             {savePending ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
             {savePending ? "Saving…" : "Save AI settings"}

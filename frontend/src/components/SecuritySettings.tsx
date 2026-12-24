@@ -7,7 +7,10 @@ import {
   Smartphone,
 } from "lucide-react";
 import { api } from "../api";
+import SettingLine from "./SettingLine";
 import { Card } from "./UI";
+
+const LOW_RECOVERY_CODES = 2;
 
 type MFAStatus = { enabled: boolean; recovery_codes_remaining: number };
 type Enrollment = {
@@ -123,13 +126,13 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
   return (
     <Card className="settings-card security-card">
       <span id="security" />
-      <div className="settings-title">
+      <div className="settings-title with-action">
         <span>
           <ShieldCheck />
         </span>
         <div>
           <h2>Account security</h2>
-          <p>An extra layer of protection for your administrator account.</p>
+          <p>Add a one-time code to your sign-in, so a password alone is not enough.</p>
         </div>
         {status && (
           <p
@@ -158,9 +161,6 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
       )}
       {recoveryCodes.length > 0 ? (
         <section className="mfa-recovery" aria-label="Recovery codes">
-          <span className="mfa-eyebrow">
-            <KeyRound size={14} /> ACCOUNT RECOVERY
-          </span>
           <h3>Save your recovery codes</h3>
           <p>
             These codes are shown only now. Store them in a password manager or
@@ -195,13 +195,10 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
         >
           {!status.enabled && !enrollment && (
             <div className="mfa-intro">
-              <span className="mfa-eyebrow">
-                <Smartphone size={14} /> AUTHENTICATOR APP
-              </span>
-              <h3>Secure your sign-in</h3>
+              <h3>Set up an authenticator app</h3>
               <p>
-                Add a one-time code to your password. MFA is optional and stays
-                off until setup is complete.
+                Your phone then shows a new code every 30 seconds. MFA stays off
+                until you finish all three steps.
               </p>
               <ol className="mfa-steps" aria-label="MFA setup steps">
                 <li>
@@ -215,6 +212,9 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
                 </li>
               </ol>
             </div>
+          )}
+          {action && (
+            <h3>{action === "disable" ? "Disable MFA" : "Replace recovery codes"}</h3>
           )}
           {action === "disable" && (
             <p>
@@ -253,7 +253,6 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
                 className="mfa-qr"
               />
               <div>
-                <span className="mfa-eyebrow">CONNECT YOUR AUTHENTICATOR</span>
                 <h3>Scan with your authenticator</h3>
                 <p>
                   Use an app such as Google Authenticator, Microsoft
@@ -322,30 +321,12 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
           </div>
         </form>
       ) : status?.enabled ? (
-        <div className="mfa-management">
-          <div className="mfa-management-summary">
-            <span className="mfa-feature-icon">
-              <ShieldCheck size={22} />
-            </span>
-            <div>
-              <h3>Your sign-in has extra protection</h3>
-              <p>
-                You have {status.recovery_codes_remaining} recovery codes
-                remaining. MFA is required for both local and remote logins.
-              </p>
-            </div>
-          </div>
-          <div className="mfa-actions">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                cancel();
-                setAction("recovery-codes");
-              }}
-            >
-              Replace recovery codes
-            </button>
+        <ul className="settings-rows">
+          <SettingLine
+            icon={<Smartphone size={18} />}
+            name="Authenticator app"
+            detail="Its code is required after your password, on your network and remotely."
+          >
             <button
               type="button"
               className="secondary danger"
@@ -356,8 +337,30 @@ export default function SecuritySettings({ active = true }: { active?: boolean }
             >
               Disable MFA
             </button>
-          </div>
-        </div>
+          </SettingLine>
+          <SettingLine
+            icon={<KeyRound size={18} />}
+            name="Recovery codes"
+            detail={
+              <span className={status.recovery_codes_remaining <= LOW_RECOVERY_CODES ? "is-low" : undefined}>
+                You have {status.recovery_codes_remaining} recovery{" "}
+                {status.recovery_codes_remaining === 1 ? "code" : "codes"} remaining, for signing in without your
+                authenticator.
+              </span>
+            }
+          >
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                cancel();
+                setAction("recovery-codes");
+              }}
+            >
+              Replace recovery codes
+            </button>
+          </SettingLine>
+        </ul>
       ) : null}
     </Card>
   );

@@ -2,7 +2,7 @@
 
 ServerSense is designed to run as one Docker container. The Community Applications template is a draft pending submission; it uses the public GitHub Container Registry image.
 
-Array capacity comes from `/var/local/emhttp/disks.ini`: ServerSense sums assigned data-disk filesystem totals and free space while excluding parity, boot, and named pools. `/mnt/user` is intentionally not mounted because Unraid user shares can combine array and pool content.
+Array capacity comes from `/var/local/emhttp/disks.ini`: ServerSense sums assigned data-disk filesystem totals and free space while excluding parity, boot, and named pools. `/mnt/user` is never used for array capacity, because Unraid user shares can combine array and pool content.
 
 ## Manual Docker setup
 
@@ -15,8 +15,9 @@ Build or pull the ServerSense image, then create a container with:
 - `/dev` → `/dev` read-only for SMART access.
 - Extra Parameters: `--cap-add=SYS_RAWIO --device-cgroup-rule='b 8:* r' --device-cgroup-rule='b 259:* r'` for read-only SATA/SAS and NVMe access, including SAT passthrough.
 - `/var/run/docker.sock` → `/var/run/docker.sock` read-only for container inventory.
-- Optional library scan: if the container already mounts `/mnt/user`, open **Settings → Integrations → Library folders**, click the container path, and choose each movie or TV folder, for example `/mnt/user/Movies`. Otherwise mount each library share read-only, for example `/mnt/user/Movies` → `/media/movies:ro`, and choose `/media/movies`. Do not save `/mnt/user` itself.
-- Optional storage usage scan: add a read-only path mapping `/mnt` → `/mnt`, then open **Settings → Integrations → Storage usage scan**, enter `/mnt`, save and click **Scan now**. This lets SENSE answer what is using array space, including hardlinked and duplicated downloads. The scan reads file sizes only and wakes sleeping disks when it runs.
+- Optional, for the library and storage scans: one path mapping `/mnt` → `/mnt`, read-only. It includes `/mnt/user`, so do not add a separate `/mnt/user` mapping; it would lie on top of `/mnt` with its own access mode.
+- Optional library scan: open **Settings → Integrations → Library folders**, click **Browse**, and choose each movie or TV folder, for example `/mnt/user/Movies`. Do not save `/mnt/user` itself.
+- Optional storage usage scan: open **Settings → Integrations → Storage usage scan → Scan settings**, choose `/mnt` with **Browse**, save and click **Scan now**. This lets SENSE answer what is using array space, including hardlinked and duplicated downloads. The scan reads file sizes only and wakes sleeping disks when it runs.
 - Optional download cleanup: add qBittorrent and Plex under **Settings → Integrations**, click **Scan now**, then select safe downloads on the **Storage** page and paste the generated command into the Unraid terminal. The `/mnt` mapping can stay read-only; the command runs on the server, outside ServerSense. To delete from the Storage page instead, set **File access** to **Allow deleting downloads** in the scan settings, and change the `/mnt` mapping to Read/Write so downloads that are not in qBittorrent can be removed too.
 - `SERVERSENSE_SECRET_KEY` → a stable random 64-character hex string.
 - `TZ=America/Chicago` (or another valid IANA timezone) for every displayed date and time.
