@@ -17,7 +17,7 @@ import posixpath
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -568,6 +568,14 @@ class DownloadWatch:
 # --- Preparing and judging ---------------------------------------------------------------
 
 
+# Called with the step, how far it is (0 to 1), and what is done of what total.
+Report = Callable[[str, float, int, int], None]
+
+
+def _unreported(step: str, fraction: float, done: int, total: int) -> None:
+    pass
+
+
 @dataclass
 class Context:
     clients: list[Integration]
@@ -711,8 +719,26 @@ def _distinctive(name: str) -> bool:
     return sum(bool(pattern.search(name.casefold())) for pattern in _RELEASE_MARKERS) >= 2
 
 
+def _history_sizes(managers: list[Integration]) -> list[int]:
+    """How many history records each manager holds, for progress only."""
+    from serversense.services.integrations import _integer, _request
+
+    sizes = []
+    for manager in managers:
+        try:
+            payload = _request(manager, "history", {"page": 1, "pageSize": 1})
+            sizes.append(max(0, _integer(payload.get("totalRecords")) or 0))
+        except _NETWORK_ERRORS:
+            sizes.append(0)
+    return sizes
+
+
 def fetch_history(
-    managers: list[Integration], hashes: set[str], names: set[str], unavailable: set[str]
+    managers: list[Integration],
+    hashes: set[str],
+    names: set[str],
+    unavailable: set[str],
+    report: Report = _unreported,
 ) -> tuple[dict[str, _Record], dict[str, _Record], set[str]]:
     """What each download was imported for, by hash and by path, and every grabbed release."""
     from serversense.services.integrations import _integer, _mapping, _request
@@ -722,7 +748,10 @@ def fetch_history(
     releases = {_release(name) for name in names}
     grabbed: set[str] = set()
     deadline = time.monotonic() + MAX_NETWORK_SECONDS
-    for manager in managers:
+    sizes = _history_sizes(managers)
+    everything, finished = sum(sizes), 0
+    for manager, size in zip(managers, sizes, strict=True):
+        seen = 0
         identity = "episodeId" if manager.provider == "sonarr" else "movieId"
         for page in range(1, MAX_HISTORY_PAGES + 1):
             if time.monotonic() > deadline:
@@ -771,10 +800,15 @@ def fetch_history(
                     target.media.add(media)
                     if event == "downloadfolderimported" and dropped:
                         target.imports.append((media, dropped))
+            seen += len(records)
+            if everything:
+                read = finished + min(seen, size)
+                report("history", read / everything, read, everything)
             if len(records) < HISTORY_PAGE:
                 break
         else:
             unavailable.add(manager.name)
+        finished += size
     return by_hash, by_name, grabbed
 
 
@@ -992,7 +1026,9 @@ def _location(clients: Iterable[Integration], torrent: Torrent) -> list[str]:
     return [url, torrent.parent, torrent.name]
 
 
-def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
+def finish(
+    context: Context, now: datetime | None = None, report: Report = _unreported
+) -> dict[str, Any]:
     """Judge every watched download that holds space of its own."""
     now = now or datetime.now(UTC)
     watch = context.watch
@@ -1010,7 +1046,9 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
         {torrent.hash for item in records for torrent in owners.get(item.path, [])},
         {PurePosixPath(item.path).name.casefold() for item in records},
         unavailable,
+        report,
     )
+    report("judging", 0.0, 0, 0)
     results: list[dict[str, Any]] = []
     candidates: list[tuple[dict[str, Any], Item, list[Torrent]]] = []
     for item in records:
@@ -1117,12 +1155,22 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
         if torrents and not reasons:
             candidates.append((entry, item, torrents))
     # Only downloads with no other objection need their file lists fetched.
+    total_hashes = sum(len(row[0]["hashes"]) for row in candidates)
+    asked = 0
+
+    def asking(identities: list[str]) -> Iterator[str]:
+        nonlocal asked
+        for identity in identities:
+            report("files", asked / total_hashes, asked, total_hashes)
+            asked += 1
+            yield identity
+
     for client in context.clients:
         mine = [row for row in candidates if row[0]["integration_id"] == client.id]
         if not mine:
             continue
         lists = fetch_torrent_files(
-            client, [identity for row in mine for identity in row[0]["hashes"]]
+            client, asking([identity for row in mine for identity in row[0]["hashes"]])
         )
         for entry, item, torrents in mine:
             if reason := _contents_reason(item, torrents, lists):

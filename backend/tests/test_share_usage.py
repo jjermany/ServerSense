@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -512,7 +513,7 @@ def test_scan_progress_is_reported_only_while_a_scan_runs(
     assert seen[0]["current_share"] == "Movies"
     assert seen[0]["expected_items"] is None
     assert seen[0]["expected_bytes"] == 10**9
-    assert seen[-1]["percent"] == share_usage.CHECKING_PERCENT
+    assert seen[-1]["check_step"] == "history"
     assert share_usage.public_settings(db)["scan_progress"] is None
     assert "scan_progress" not in share_usage.share_usage(db, {})
 
@@ -526,7 +527,86 @@ def test_scan_progress_is_reported_only_while_a_scan_runs(
     assert seen[0]["expected_items"] == 3
     assert percents == sorted(percents)
     assert percents[0] > 0
-    assert percents[-2] == share_usage.MEASURED_PERCENT
+    assert percents[-2] == 99
+
+
+def test_progress_and_time_left_follow_the_last_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(share_usage.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(share_usage, "_used_bytes", lambda _: 0)
+    progress = share_usage.ScanProgress(1000)
+    progress.plan({"step_seconds": {"walk": 20, "history": 60, "files": 20}})
+    scan = share_usage._Scan(set())
+    progress.measure(scan, [])
+    # Nothing has been measured yet, so the last scan is the best guess.
+    assert (progress.public()["percent"], progress.public()["seconds_left"]) == (0, 100)
+    seen = []
+
+    def look() -> None:
+        shown = progress.public()
+        seen.append((shown["percent"], shown["seconds_left"]))
+
+    # Half the walk took 20 seconds, twice as long as last time.
+    clock[0], scan.entries = 20.0, 500
+    look()
+    clock[0], scan.entries = 40.0, 1200
+    look()
+    progress.start_checking()
+    clock[0] = 70.0
+    progress.checked("history", 0.5, 5, 10)
+    look()
+    clock[0] = 100.0
+    progress.checked("judging", 0.0, 0, 0)
+    look()
+    clock[0] = 110.0
+    progress.checked("files", 0.5, 1, 2)
+    look()
+    assert seen == [(9, 100), (19, 80), (49, 50), (79, 20), (89, 10)]
+    clock[0] = 120.0
+    assert progress.step_seconds() == {"walk": 40.0, "history": 60.0, "files": 20.0}
+
+
+def test_first_scan_does_not_invent_a_time_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(share_usage, "_used_bytes", lambda _: 0)
+    progress = share_usage.ScanProgress(100)
+    progress.plan({})
+    scan = share_usage._Scan(set())
+    progress.measure(scan, [])
+    scan.entries = 100
+    assert progress.public()["percent"] == 59
+    assert progress.public()["seconds_left"] is None
+
+
+def test_a_scan_remembers_how_long_its_steps_took(
+    db: Session, tmp_path: Path, scannable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "Movies" / "A" / "a.mkv", 4000)
+    _enable(db, tmp_path)
+    context = type("Context", (), {"watch": None})()
+    monkeypatch.setattr(share_usage, "_prepare_downloads", lambda _: (context, "ready"))
+    clock = [0.0]
+    monkeypatch.setattr(share_usage.time, "monotonic", lambda: clock[0])
+    scan = share_usage.scan_storage
+    known: list[dict[str, float]] = []
+
+    def walking(*args: object) -> dict:
+        known.append(args[-1].last_seconds)  # type: ignore[attr-defined]
+        data = scan(*args)  # type: ignore[arg-type]
+        clock[0] += 20
+        return data
+
+    def judging(_context: object, _status: str, report: Callable[..., None]) -> dict:
+        clock[0] += 70
+        report("judging", 0.0, 0, 0)
+        clock[0] += 10
+        return {"status": "ready"}
+
+    monkeypatch.setattr(share_usage, "scan_storage", walking)
+    monkeypatch.setattr(share_usage, "_finish_downloads", judging)
+    collect_share_usage(db)
+    share_usage.request_scan(db)
+    collect_share_usage(db)
+    assert known == [{}, {"walk": 20.0, "history": 70.0, "files": 10.0}]
 
 
 def test_scan_progress_clears_when_a_scan_fails(

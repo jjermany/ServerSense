@@ -149,6 +149,12 @@ export type ScanProgress = {
   expected_items: number | null;
   measured_bytes: number;
   expected_bytes: number | null;
+  /** What the "checking" phase is doing, and how much of it is done. */
+  check_step?: "history" | "judging" | "files" | null;
+  check_done?: number;
+  check_total?: number | null;
+  /** Null until there is enough to estimate from. */
+  seconds_left?: number | null;
   elapsed_seconds: number;
 };
 export type FileAccess = "read_only" | "allow_delete";

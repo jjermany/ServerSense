@@ -297,6 +297,29 @@ def test_configured_library_folder_blocks_its_contents(world: World) -> None:
     assert _item(world.scan(), "Film")["reasons"] == ["inside_library"]
 
 
+def test_the_checks_report_their_progress(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number in range(1, 4):
+        world.movie(number, f"Film{number}", 9000 + number, 20_000 + number)
+    context, _ = download_cleanup.prepare(world.db)
+    assert context
+    share_usage.scan_storage(world.root, [], context.watch)
+    records = len(world.history)
+    monkeypatch.setattr(download_cleanup, "HISTORY_PAGE", records)
+    monkeypatch.setattr(
+        "serversense.services.integrations._request",
+        lambda _manager, _path, params: {
+            "records": world.history if params["page"] == 1 else [],
+            "totalRecords": records * 2,
+        },
+    )
+    steps: list[tuple[str, float, int, int]] = []
+    result = download_cleanup.finish(context, report=lambda *step: steps.append(step))
+    assert result["safe"]["count"] == 3
+    assert steps[0] == ("history", 0.5, records, records * 2)
+    assert ("judging", 0.0, 0, 0) in steps
+    assert [step[2:] for step in steps if step[0] == "files"] == [(0, 3), (1, 3), (2, 3)]
+
+
 def test_symlinked_download_is_never_safe(world: World) -> None:
     world.movie(1, "Film", 9000, 20_000)
     context, _ = download_cleanup.prepare(world.db)
@@ -346,7 +369,7 @@ def _later(monkeypatch: pytest.MonkeyPatch) -> None:
     """Judge as if 60 days had passed, because a test cannot set a file's change time."""
     finish = download_cleanup.finish
     later = datetime.now(UTC) + timedelta(days=60)
-    monkeypatch.setattr(download_cleanup, "finish", lambda context: finish(context, later))
+    monkeypatch.setattr(download_cleanup, "finish", lambda context, **_: finish(context, later))
 
 
 def test_old_unknown_download_is_safe_only_with_its_own_import(

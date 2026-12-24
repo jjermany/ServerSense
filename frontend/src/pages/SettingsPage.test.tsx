@@ -778,6 +778,10 @@ describe("AI settings", () => {
       expect(screen.getByText("42%")).toBeVisible();
       expect(screen.getByText("Measuring Movies")).toBeVisible();
       expect(screen.getByText("884 of about 2,000 files and folders. 2 minutes so far.")).toBeVisible();
+      progress = { ...progress, phase: "checking", percent: 63, check_step: "history", check_done: 12500, check_total: 40000, seconds_left: 170 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(screen.getByText("Checking which downloads can be removed")).toBeVisible();
+      expect(screen.getByText("12,500 of 40,000 import history records read. About 3 minutes left.")).toBeVisible();
     } finally {
       vi.useRealTimers();
     }

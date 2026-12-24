@@ -40,9 +40,15 @@ FILE_ACCESS = ("read_only", "allow_delete")
 MAX_ENTRIES = 10_000_000
 MAX_SCAN_SECONDS = 3600
 MAX_SHARES = 200
-# Share of the progress bar for the directory walk; judging downloads follows it.
-MEASURED_PERCENT = 95
-CHECKING_PERCENT = 97
+# A scan walks the directories, reads the import history, then judges downloads and compares
+# them with qBittorrent. The bar is split by how long each step took in the last scan. Without
+# one, the history gets a large part, because the walk can be quick when folders are cached.
+STEPS = ("walk", "history", "files")
+FIRST_SPLIT = {"walk": 60.0, "history": 28.0, "files": 12.0}
+MIN_STEP_SHARE = 0.03
+# Before this much of a step is done, its own pace says little about its length.
+PACE_FRACTION = 0.05
+PACE_SECONDS = 3.0
 MAX_EXCLUDED = 50
 MAX_FOLDERS_PER_SHARE = 20
 MAX_TRACKED_HARDLINKS = 500_000
@@ -108,39 +114,107 @@ class ScanProgress:
         self.expected_items = expected_items
         self.expected_bytes = 0
         self.scan: _Scan | None = None
+        # Seconds each step took last time, and when each one started this time.
+        self.last_seconds: dict[str, float] = {}
+        self.step_started: dict[str, float] = {}
+        self.checks_downloads = False
+        self.check: tuple[str, float, int, int] = ("history", 0.0, 0, 0)
+
+    def plan(self, previous: dict[str, Any]) -> None:
+        """Downloads are checked too, so the bar needs room for that."""
+        self.checks_downloads = True
+        timing = previous.get("step_seconds")
+        if isinstance(timing, dict) and all(
+            isinstance(timing.get(step), int | float) for step in STEPS
+        ):
+            self.last_seconds = {step: float(timing[step]) for step in STEPS}
+
+    def start(self, step: str) -> None:
+        self.step_started.setdefault(step, time.monotonic())
+
+    def start_checking(self) -> None:
+        self.start("history")
+        self.phase = "checking"
+
+    def checked(self, step: str, fraction: float, done: int, total: int) -> None:
+        if step != "history":
+            self.start("files")
+        self.check = (step, min(1.0, max(0.0, fraction)), done, total)
+
+    def step_seconds(self) -> dict[str, float]:
+        """How long each step took, once all of them are done."""
+        marks = [self.step_started.get(step) for step in STEPS] + [time.monotonic()]
+        for index in range(len(STEPS) - 1, -1, -1):
+            # A step that never started took no time.
+            marks[index] = marks[index + 1] if marks[index] is None else marks[index]
+        return {
+            step: round(float(marks[index + 1] or 0) - float(marks[index] or 0), 2)
+            for index, step in enumerate(STEPS)
+        }
+
+    def _percent(self, step: str, fraction: float) -> int:
+        if not self.checks_downloads:
+            return int(99 * fraction) if step == "walk" else 99
+        split = self.last_seconds or FIRST_SPLIT
+        whole = sum(split.values()) or 1.0
+        shares = [max(MIN_STEP_SHARE, split[name] / whole) for name in STEPS]
+        position = STEPS.index(step)
+        reached = sum(shares[:position]) + shares[position] * fraction
+        # The result still has to be saved, so the bar stops just short of the end.
+        return int(99 * reached / sum(shares))
+
+    def _seconds_left(self, step: str, fraction: float) -> int | None:
+        """This step at its current pace, plus what the later steps took last time."""
+        started = self.step_started.get(step)
+        later = STEPS[STEPS.index(step) + 1 :] if self.checks_downloads else ()
+        if started is None or (later and not self.last_seconds):
+            return None
+        spent = time.monotonic() - started
+        if fraction >= PACE_FRACTION and spent >= PACE_SECONDS:
+            left = spent * (1 - fraction) / fraction
+        elif step in self.last_seconds:
+            left = max(0.0, self.last_seconds[step] - spent)
+        else:
+            return None
+        return round(left + sum(self.last_seconds[name] for name in later))
 
     def measure(self, scan: "_Scan", volumes: list[str]) -> None:
         if not self.expected_items:
             # A first scan has no earlier count to compare with, so use the space in use.
             self.expected_bytes = _used_bytes(volumes)
         self.scan = scan
+        self.start("walk")
         self.phase = "measuring"
 
     def public(self) -> dict[str, Any]:
         scan, phase = self.scan, self.phase
         items = scan.entries if scan else 0
         measured = scan.measured_bytes if scan else 0
-        percent: int | None = None
+        step, fraction, done, total = self.check
+        position: tuple[str, float] | None = None
         if phase == "checking":
-            percent = CHECKING_PERCENT
+            position = ("history" if step == "history" else "files", fraction)
         elif phase == "measuring" and self.expected_items:
-            percent = MEASURED_PERCENT * items // self.expected_items
-        elif phase == "measuring" and self.expected_bytes:
-            percent = MEASURED_PERCENT * measured // self.expected_bytes
-        if percent is not None and phase == "measuring":
-            # The total is an estimate, so the bar waits below the end until the scan is done.
-            percent = min(percent, MEASURED_PERCENT)
-            if self.expected_bytes and measured > self.expected_bytes:
-                # The space in use was understated (a ZFS root does not count its datasets).
-                percent = None
+            # The total is an estimate, so the walk cannot pass its own part of the bar.
+            position = ("walk", min(1.0, items / self.expected_items))
+        elif phase == "measuring" and 0 < measured <= self.expected_bytes:
+            position = ("walk", measured / self.expected_bytes)
+        elif phase == "measuring" and self.expected_bytes and not measured:
+            position = ("walk", 0.0)
+        # Otherwise the space in use was understated (a ZFS root does not count its datasets).
+        percent = self._percent(*position) if position else None
         return {
             "phase": phase,
             "percent": percent,
             "current_share": scan.current_share if scan and phase == "measuring" else None,
+            "check_step": step if phase == "checking" else None,
+            "check_done": done,
+            "check_total": total or None,
             "items_checked": items,
             "expected_items": self.expected_items or None,
             "measured_bytes": measured,
             "expected_bytes": self.expected_bytes or None,
+            "seconds_left": self._seconds_left(*position) if position else None,
             "elapsed_seconds": int(time.monotonic() - self.started),
         }
 
@@ -856,11 +930,13 @@ def _prepare_downloads(db: Session) -> tuple[download_cleanup.Context | None, st
         return None, "failed"
 
 
-def _finish_downloads(context: download_cleanup.Context | None, status: str) -> dict[str, Any]:
+def _finish_downloads(
+    context: download_cleanup.Context | None, status: str, report: download_cleanup.Report
+) -> dict[str, Any]:
     if context is None:
         return {"status": status}
     try:
-        return download_cleanup.finish(context)
+        return download_cleanup.finish(context, report=report)
     except Exception as exc:
         logger.warning("Download cleanup analysis failed: %s", type(exc).__name__)
         return {"status": "failed"}
@@ -971,6 +1047,10 @@ def _run_scan(
     failure: ShareScanError | None = None
     data: dict[str, Any] = {}
     context, downloads_status = _prepare_downloads(db)
+    if context:
+        progress.plan(_snapshot(db, value) or {})
+    # Reading the snapshot opened a transaction, and none may stay open during the scan.
+    db.commit()
     try:
         data = scan_storage(
             validate_scan_path(str(value["path"])),
@@ -978,8 +1058,10 @@ def _run_scan(
             context.watch if context else None,
             progress,
         )
-        progress.phase = "checking"
-        data["downloads"] = _finish_downloads(context, downloads_status)
+        progress.start_checking()
+        data["downloads"] = _finish_downloads(context, downloads_status, progress.checked)
+        if context:
+            data["step_seconds"] = progress.step_seconds()
     except ShareScanError as exc:
         failure = exc
     except (OSError, ValueError, KeyError):
