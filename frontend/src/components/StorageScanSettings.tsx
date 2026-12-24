@@ -1,15 +1,23 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { HardDrive, LoaderCircle, RefreshCw, Save } from "lucide-react";
+import { HardDrive, LoaderCircle, RefreshCw, Save, SlidersHorizontal } from "lucide-react";
 import { api, formatBytes } from "../api";
 import { nonCredentialInput } from "../autofill";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
-import type { ShareScanInterval, ShareUsageConfig } from "../types";
+import type { FileAccess, ShareScanInterval, ShareUsageConfig } from "../types";
 import { ActionFeedback } from "./ActionFeedback";
+import ScanProgressBar from "./ScanProgressBar";
+import SettingsRow from "./SettingsRow";
 import { Card } from "./UI";
 import { useActionStatus } from "./useActionStatus";
 
-const SCAN_POLL_INTERVAL_MS = 10_000;
+const QUEUED_POLL_INTERVAL_MS = 10_000;
+const SCANNING_POLL_INTERVAL_MS = 3_000;
+const SCHEDULES: Record<ShareScanInterval, string> = {
+  manual: "Manual only",
+  daily: "Daily",
+  weekly: "Weekly",
+};
 const MAX_EXCLUDED_SHARES = 50;
 const FAILURES: Record<string, string> = {
   storage_unavailable: "The storage path is not mounted in the container.",
@@ -25,6 +33,7 @@ const draftFrom = (config: ShareUsageConfig) => ({
   path: config.path ?? "",
   interval: config.interval ?? "weekly",
   excluded: (config.excluded_shares ?? []).join(", "),
+  access: config.file_access ?? ("read_only" as FileAccess),
 });
 const plural = (count: number, noun: string) =>
   `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
@@ -50,10 +59,13 @@ export default function StorageScanSettings({
   const [config, setConfig] = useState(initialConfig);
   const [draft, setDraft] = useState(() => draftFrom(initialConfig));
   const { actions, runAction } = useActionStatus();
+  // Nothing is configured yet, so the form is the first thing to see.
+  const [open, setOpen] = useState(!initialConfig.enabled);
   // A poll that started before a save or scan request must not overwrite its result.
   const revisionRef = useRef(0);
 
   const busy = config.scan_status === "scanning" || Boolean(config.scan_requested);
+  const scanning = config.scan_status === "scanning";
   const polling = active && busy && !demoMode;
   useEffect(() => {
     if (!polling) return;
@@ -68,12 +80,12 @@ export default function StorageScanSettings({
         // Keep the last known status; the next poll tries again.
       }
     };
-    const timer = window.setInterval(() => void poll(), SCAN_POLL_INTERVAL_MS);
+    const timer = window.setInterval(() => void poll(), scanning ? SCANNING_POLL_INTERVAL_MS : QUEUED_POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [polling]);
+  }, [polling, scanning]);
 
   const applyUpdate = (updated: ShareUsageConfig) => {
     revisionRef.current += 1;
@@ -96,6 +108,7 @@ export default function StorageScanSettings({
             path: draft.path.trim(),
             interval: draft.interval,
             excluded_shares: excluded,
+            file_access: draft.access,
           }),
         });
         applyUpdate(saved);
@@ -118,21 +131,22 @@ export default function StorageScanSettings({
     draft.enabled !== saved.enabled ||
     draft.path !== saved.path ||
     draft.interval !== saved.interval ||
-    draft.excluded !== saved.excluded;
+    draft.excluded !== saved.excluded ||
+    draft.access !== saved.access;
   const saving = actions.save?.phase === "pending";
   const requesting = actions.scan?.phase === "pending";
 
   const status: string[] = [];
   if (!config.enabled) status.push("The storage scan is off.");
   else {
-    if (config.scan_status === "scanning") status.push("Scanning now. This can take several minutes.");
-    else if (config.scan_captured_at && config.scan_requested) status.push("A new scan is queued.");
-    else if (!config.scan_captured_at && config.scan_status !== "failed") {
+    if (scanning && !config.scan_progress) status.push("Scanning now. This can take several minutes.");
+    else if (!scanning && config.scan_captured_at && config.scan_requested) status.push("A new scan is queued.");
+    else if (!scanning && !config.scan_captured_at && config.scan_status !== "failed") {
       status.push("Waiting for the first scan.");
     }
     if (config.scan_captured_at) {
       status.push(
-        `Last scan ${formatDateTime(config.scan_captured_at, timeZone)} · ${plural(config.share_count ?? 0, "share")} · ${plural(config.file_count ?? 0, "file")} · ${config.total_bytes == null ? "size unavailable" : formatBytes(config.total_bytes)}.`,
+        `Last scan ${formatDateTime(config.scan_captured_at, timeZone)}: ${config.total_bytes == null ? "size unavailable" : formatBytes(config.total_bytes)} in ${plural(config.file_count ?? 0, "file")} across ${plural(config.share_count ?? 0, "share")}.`,
       );
     }
   }
@@ -140,94 +154,123 @@ export default function StorageScanSettings({
 
   return (
     <Card className="settings-card" hidden={!active} aria-label="Storage usage scan">
-      <form {...nonCredentialInput} onSubmit={(event) => void save(event)}>
-        <div className="settings-title">
-          <span>
-            <HardDrive />
-          </span>
-          <div>
-            <h2>Storage usage scan</h2>
-            <p>
-              Measures what each share and top-level folder occupies, counting hardlinked
-              files once. It reads file sizes only, never file contents.
-            </p>
-          </div>
+      <div className="settings-title with-action">
+        <span><HardDrive /></span>
+        <div>
+          <h2>Storage usage scan</h2>
+          <p>Measures what each share and top-level folder takes up. It reads file names and sizes, never contents.</p>
         </div>
-        <p className="muted" role="status">{status.join(" ")}</p>
-        {config.enabled && config.scan_status === "failed" && (
-          <p className="form-error" role="alert">
-            {failureText(config)}
-            {config.scan_captured_at && " The previous results are kept."}
-          </p>
-        )}
-        <label className="check">
-          <input
-            {...nonCredentialInput}
-            type="checkbox"
-            checked={draft.enabled}
-            onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
-          />
-          <span>Enable storage usage scan</span>
-        </label>
-        <div className="field-grid">
-          <label>
-            Storage path
-            <input
-              {...nonCredentialInput}
-              value={draft.path}
-              onChange={(event) => setDraft({ ...draft, path: event.target.value })}
-              placeholder="/mnt"
-              maxLength={240}
-              required={draft.enabled}
-            />
-          </label>
-          <label>
-            Schedule
-            <select
-              value={draft.interval}
-              onChange={(event) =>
-                setDraft({ ...draft, interval: event.target.value as ShareScanInterval })
-              }
-            >
-              <option value="manual">Manual only</option>
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-            </select>
-          </label>
-        </div>
-        <label>
-          Excluded shares
-          <input
-            {...nonCredentialInput}
-            value={draft.excluded}
-            onChange={(event) => setDraft({ ...draft, excluded: event.target.value })}
-            placeholder="backups, isos"
-          />
-          <small>Share names separated by commas, not paths.</small>
-        </label>
-        <p className="muted">
-          For the best results, mount Unraid&apos;s /mnt read-only and enter /mnt: each array
-          disk and pool is then measured separately. /mnt/user also works, but cannot separate
-          the array from pools. A scan wakes sleeping disks.
+        <button
+          className="secondary"
+          type="button"
+          disabled={!config.enabled || dirty || busy || requesting || saving}
+          onClick={() => void scanNow()}
+        >
+          {requesting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+          Scan now
+        </button>
+      </div>
+      {scanning && config.scan_progress && <ScanProgressBar progress={config.scan_progress} />}
+      <p className="muted settings-status" role="status">{status.join(" ")}</p>
+      <ActionFeedback status={actions.scan} />
+      {config.enabled && config.scan_status === "failed" && (
+        <p className="form-error" role="alert">
+          {failureText(config)}
+          {config.scan_captured_at && " The previous results are kept."}
         </p>
-        <div className="form-actions">
-          <button
-            className="secondary"
-            type="button"
-            disabled={!config.enabled || dirty || busy || requesting || saving}
-            onClick={() => void scanNow()}
-          >
-            {requesting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
-            Scan now
-          </button>
-          <button className="primary" disabled={saving}>
-            {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
-            Save storage scan
-          </button>
-        </div>
-        <ActionFeedback status={actions.save} />
-        <ActionFeedback status={actions.scan} />
-      </form>
+      )}
+      {config.storage_writable === false && (
+        <p className="settings-warning">
+          Deleting is allowed, but the container can only read your storage. Downloads in qBittorrent
+          can still be removed. For the others, set the /mnt path mapping to Read/Write in the
+          container settings.
+        </p>
+      )}
+      <ul className="settings-rows">
+        <SettingsRow
+          id="storage-scan-settings"
+          icon={<SlidersHorizontal size={18} />}
+          name="Scan settings"
+          detail={config.enabled
+            ? `${config.path}, ${(SCHEDULES[config.interval] ?? "Weekly").toLowerCase()}, ${config.file_access === "allow_delete" ? "deleting allowed" : "read-only"}`
+            : "Choose what to scan and how often"}
+          state={dirty ? "Unsaved changes" : config.enabled ? "On" : "Off"}
+          tone={dirty ? "warn" : config.enabled ? "good" : "neutral"}
+          open={open}
+          onToggle={() => setOpen(!open)}
+        >
+          <form {...nonCredentialInput} onSubmit={(event) => void save(event)}>
+            <label className="check">
+              <input
+                {...nonCredentialInput}
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
+              />
+              <span>Enable storage usage scan</span>
+            </label>
+            <div className="field-grid">
+              <label>
+                Storage path
+                <input
+                  {...nonCredentialInput}
+                  value={draft.path}
+                  onChange={(event) => setDraft({ ...draft, path: event.target.value })}
+                  placeholder="/mnt"
+                  maxLength={240}
+                  required={draft.enabled}
+                />
+              </label>
+              <label>
+                Schedule
+                <select
+                  value={draft.interval}
+                  onChange={(event) => setDraft({ ...draft, interval: event.target.value as ShareScanInterval })}
+                >
+                  {Object.entries(SCHEDULES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label>
+                Excluded shares
+                <input
+                  {...nonCredentialInput}
+                  value={draft.excluded}
+                  onChange={(event) => setDraft({ ...draft, excluded: event.target.value })}
+                  placeholder="backups, isos"
+                />
+                <small>Share names separated by commas, not paths.</small>
+              </label>
+              <label>
+                File access
+                <select
+                  value={draft.access}
+                  onChange={(event) => setDraft({ ...draft, access: event.target.value as FileAccess })}
+                >
+                  <option value="read_only">Read-only</option>
+                  <option value="allow_delete">Allow deleting downloads</option>
+                </select>
+                <small>
+                  {draft.access === "allow_delete"
+                    ? "You can delete downloads you select on the Storage page after typing DELETE. SENSE never can."
+                    : "ServerSense deletes nothing. The Storage page writes a command for you to run."}
+                </small>
+              </label>
+            </div>
+            <p className="muted">
+              Mount Unraid&apos;s /mnt and enter /mnt, so each array disk and pool is measured
+              separately. /mnt/user also works, but cannot separate the array from pools. A scan
+              wakes sleeping disks.
+            </p>
+            <div className="form-actions">
+              <button className="primary" disabled={saving}>
+                {saving ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />}
+                Save storage scan
+              </button>
+            </div>
+            <ActionFeedback status={actions.save} />
+          </form>
+        </SettingsRow>
+      </ul>
     </Card>
   );
 }

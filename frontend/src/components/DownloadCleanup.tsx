@@ -1,12 +1,18 @@
-import { memo, useRef, useState } from "react";
-import { Copy, LoaderCircle, Search, TerminalSquare } from "lucide-react";
+import { type FormEvent, memo, useEffect, useRef, useState } from "react";
+import { Copy, LoaderCircle, Search, TerminalSquare, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, formatBytes } from "../api";
 import { nonCredentialInput } from "../autofill";
 import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
-import type { DownloadCleanup as Cleanup, DownloadCommands, DownloadItem } from "../types";
+import type { DownloadCleanup as Cleanup, DownloadCommands, DownloadItem, DownloadRemoval } from "../types";
+import ProgressBar from "./ProgressBar";
 import { Card, Empty, StaleNotice } from "./UI";
 
+const REMOVAL_PATH = "/api/storage/downloads/delete";
+const REMOVAL_REFRESH_MS = 2_000;
+const DISMISSED_KEY = "serversense:dismissed-removal";
+/** Set only while Settings allows deleting. */
+type Remover = { running: boolean; start: (ids: string[]) => Promise<void> };
 type Group = "safe" | "leftover" | "review";
 const GROUPS: { key: Group; label: string }[] = [
   { key: "safe", label: "Safe to remove" },
@@ -143,9 +149,119 @@ function CommandSteps({ result, leftovers }: { result: DownloadCommands; leftove
   );
 }
 
-function DownloadPicker({ items, label, leftovers = false }: {
+function ConfirmDelete({ count, bytes, leftovers, onCancel, onConfirm }: {
+  count: number;
+  bytes: number;
+  leftovers: boolean;
+  onCancel: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [typed, setTyped] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
+  const confirm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setStarting(true);
+    setError("");
+    try {
+      await onConfirm();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Deleting could not start.");
+      setStarting(false);
+    }
+  };
+  return (
+    <form {...nonCredentialInput} className="cleanup-confirm" onSubmit={(event) => void confirm(event)}>
+      <h3>Delete {downloads(count)}?</h3>
+      <p>
+        This frees about {formatBytes(bytes)}. Deleted downloads cannot be recovered. Each one is
+        checked again first, and skipped if anything changed since the scan.
+      </p>
+      {leftovers && <p className="cleanup-warning">These may be your only copies.</p>}
+      <label>
+        Type DELETE to confirm
+        <input
+          {...nonCredentialInput}
+          autoFocus
+          value={typed}
+          disabled={starting}
+          onChange={(event) => setTyped(event.target.value)}
+        />
+      </label>
+      <div>
+        <button type="submit" className="secondary danger" disabled={starting || typed !== "DELETE"}>
+          {starting
+            ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
+            : <Trash2 size={16} aria-hidden="true" />}
+          {starting ? "Checking qBittorrent…" : `Delete ${downloads(count)}`}
+        </button>
+        <button type="button" className="secondary" disabled={starting} onClick={onCancel}>Keep them</button>
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+    </form>
+  );
+}
+
+function RemovalStatus({ removal, onStop, onDismiss }: {
+  removal: DownloadRemoval;
+  onStop: () => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const [stopping, setStopping] = useState(false);
+  const { total = 0, done = 0, removed = 0, skipped_count: skippedCount = 0, skipped = [] } = removal;
+  if (removal.state === "running") {
+    return (
+      <Card className="usage-card removal">
+        <ProgressBar
+          name="Deleting downloads"
+          label={removal.current ? `Deleting ${removal.current}` : "Deleting downloads"}
+          percent={total ? Math.floor((done / total) * 100) : null}
+          detail={`${done.toLocaleString()} of ${downloads(total)} done, ${formatBytes(removal.removed_bytes ?? 0)} freed.${skippedCount ? ` ${skippedCount.toLocaleString()} skipped.` : ""} You can leave this page.`}
+        />
+        <button
+          type="button"
+          className="secondary"
+          disabled={stopping}
+          onClick={() => {
+            setStopping(true);
+            void onStop().catch(() => setStopping(false));
+          }}
+        >
+          {stopping ? "Stopping after this one…" : "Stop"}
+        </button>
+      </Card>
+    );
+  }
+  return (
+    <Card className="usage-card removal">
+      <p role="status">
+        {removal.interrupted ? removal.stopped : (
+          <>
+            <b>{downloads(removed)} deleted, {formatBytes(removal.removed_bytes ?? 0)} freed.</b>
+            {removal.stopped && ` ${removal.stopped} ${downloads(total - done)} not reached.`}
+          </>
+        )}
+      </p>
+      {skippedCount > 0 && (
+        <details>
+          <summary>{downloads(skippedCount)} skipped</summary>
+          <ul className="usage-list">
+            {skipped.map((item, index) => (
+              <li key={index}><span>{item.name}<small>{item.reason}</small></span></li>
+            ))}
+          </ul>
+          {skipped.length < skippedCount && <p>Showing the first {skipped.length}.</p>}
+        </details>
+      )}
+      <button type="button" className="secondary" onClick={onDismiss}>Dismiss</button>
+    </Card>
+  );
+}
+
+function DownloadPicker({ items, label, remover, leftovers = false }: {
   items: DownloadItem[];
   label: string;
+  remover?: Remover;
   leftovers?: boolean;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -153,6 +269,9 @@ function DownloadPicker({ items, label, leftovers = false }: {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<DownloadCommands & { key: string }>();
+  // The confirmation belongs to exactly the downloads it was opened for.
+  const [confirming, setConfirming] = useState<string>();
+  const busy = creating || Boolean(remover?.running);
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = words.length === 0 ? items : items.filter((item) => {
     // Release names use dots where people type spaces, so each word is matched on its own.
@@ -200,20 +319,18 @@ function DownloadPicker({ items, label, leftovers = false }: {
     <>
       <div className="cleanup-list">
         <div className="cleanup-list-head">
-          {leftovers ? <span>Choose one at a time</span> : (
-            <label>
-              <input
-                type="checkbox"
-                checked={allShown}
-                disabled={creating || shown.length === 0}
-                ref={(node) => {
-                  if (node) node.indeterminate = shownChosen > 0 && !allShown;
-                }}
-                onChange={toggleShown}
-              />
-              {words.length > 0 ? `Select ${shown.length.toLocaleString()} matching` : `Select all ${items.length.toLocaleString()}`}
-            </label>
-          )}
+          <label>
+            <input
+              type="checkbox"
+              checked={allShown}
+              disabled={busy || shown.length === 0}
+              ref={(node) => {
+                if (node) node.indeterminate = shownChosen > 0 && !allShown;
+              }}
+              onChange={toggleShown}
+            />
+            {words.length > 0 ? `Select ${shown.length.toLocaleString()} matching` : `Select all ${items.length.toLocaleString()}`}
+          </label>
           <span className="cleanup-filter">
             <Search size={16} aria-hidden="true" />
             <input
@@ -233,7 +350,7 @@ function DownloadPicker({ items, label, leftovers = false }: {
                 key={item.id}
                 item={item}
                 checked={selected.has(item.id)}
-                disabled={creating}
+                disabled={busy}
                 onToggle={toggle}
               />
             ))}
@@ -246,18 +363,44 @@ function DownloadPicker({ items, label, leftovers = false }: {
               : "Nothing selected"}
           </span>
           {chosen.length > 0 && (
-            <button type="button" className="secondary" disabled={creating} onClick={() => setSelected(new Set())}>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setSelected(new Set())}>
               Clear
             </button>
           )}
-          <button type="button" className="primary" disabled={creating || !chosen.length} onClick={() => void create()}>
+          <button type="button" className={remover ? "secondary" : "primary"} disabled={busy || !chosen.length} onClick={() => void create()}>
             {creating
               ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
               : <TerminalSquare size={16} aria-hidden="true" />}
             {creating ? "Checking qBittorrent…" : "Create delete command"}
           </button>
+          {remover && (
+            <button
+              type="button"
+              className="secondary danger"
+              disabled={busy || !chosen.length}
+              onClick={() => {
+                setError("");
+                setResult(undefined);
+                setConfirming(chosenKey);
+              }}
+            >
+              <Trash2 size={16} aria-hidden="true" /> Delete selected
+            </button>
+          )}
         </div>
       </div>
+      {remover && !busy && chosen.length > 0 && confirming === chosenKey && (
+        <ConfirmDelete
+          count={chosen.length}
+          bytes={chosenBytes}
+          leftovers={leftovers}
+          onCancel={() => setConfirming(undefined)}
+          onConfirm={async () => {
+            await remover.start(chosen.map((item) => item.id));
+            setConfirming(undefined);
+          }}
+        />
+      )}
       {error && <div className="form-error" role="alert">{error}</div>}
       {result?.key === chosenKey && <CommandSteps result={result} leftovers={leftovers} />}
     </>
@@ -290,7 +433,7 @@ function ReviewList({ cleanup }: { cleanup: Cleanup }) {
   );
 }
 
-function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
+function CleanupResults({ cleanup, remover }: { cleanup: Cleanup; remover?: Remover }) {
   const [picked, setPicked] = useState<Group>();
   const totals = {
     safe: cleanup.safe ?? NONE,
@@ -343,7 +486,7 @@ function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
                 Your library has its own copy of everything in these. Each one has seeded for your
                 minimum time, or is not in qBittorrent and has not changed for 30 days.
               </p>
-              <DownloadPicker items={safeItems} label="Downloads that can be removed" />
+              <DownloadPicker items={safeItems} label="Downloads that can be removed" remover={remover} />
             </>
           ) : <p>No download could be proven safe. Not proven safe shows what is holding them back.</p>}
         </div>
@@ -353,9 +496,9 @@ function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
               <p>No connected qBittorrent, Sonarr or Radarr knows about these.</p>
               <p className="cleanup-warning">
                 Each one may be your only copy, or still be used by an app that is not connected here.
-                Select only what you no longer want.
+                Look through the list before you select all of them.
               </p>
-              <DownloadPicker items={leftoverItems} label="Leftover downloads" leftovers />
+              <DownloadPicker items={leftoverItems} label="Leftover downloads" remover={remover} leftovers />
             </>
           ) : <p>No leftovers were found.</p>}
         </div>
@@ -379,11 +522,63 @@ function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
   );
 }
 
-export default function DownloadCleanup() {
+/** Follows a removal, including one started earlier or from another browser. */
+function CleanupWithRemoval({ cleanup, onFinished }: { cleanup: Cleanup; onFinished: () => void }) {
+  const [following, setFollowing] = useState(false);
+  const [dismissed, setDismissed] = useState(() => window.localStorage.getItem(DISMISSED_KEY));
+  const { data: removal, setData } = useLiveQuery<DownloadRemoval>(
+    REMOVAL_PATH,
+    following ? REMOVAL_REFRESH_MS : SLOW_REFRESH_INTERVAL_MS,
+  );
+  const running = removal?.state === "running";
+  if (running !== following) setFollowing(running);
+  useEffect(() => {
+    // When it ends, what was removed has left the list.
+    if (running) return onFinished;
+  }, [running, onFinished]);
+  const send = async (path: string, body?: object) => {
+    const next = await api<DownloadRemoval>(path, {
+      method: "POST",
+      ...(body && { body: JSON.stringify(body) }),
+    });
+    setData(next);
+    if (next.state === "finished") onFinished();
+  };
+  const remover = {
+    running,
+    start: (ids: string[]) => send(REMOVAL_PATH, { ids, confirmation: "DELETE" }),
+  };
+  const finished = removal?.state === "finished" && removal.finished_at !== dismissed;
+  return (
+    <>
+      {removal && (running || finished) && (
+        <RemovalStatus
+          key={removal.state}
+          removal={removal}
+          onStop={() => send(`${REMOVAL_PATH}/stop`)}
+          onDismiss={() => {
+            const key = removal.finished_at ?? "";
+            window.localStorage.setItem(DISMISSED_KEY, key);
+            setDismissed(key);
+          }}
+        />
+      )}
+      <CleanupResults cleanup={cleanup} remover={cleanup.delete_allowed ? remover : undefined} />
+    </>
+  );
+}
+
+export default function DownloadCleanup({ scannedAt }: { scannedAt?: string | null }) {
   const { data: cleanup, error, stale, lastUpdatedAt, refresh } = useLiveQuery<Cleanup>(
     "/api/storage/downloads",
     SLOW_REFRESH_INTERVAL_MS,
   );
+  const [seenScan, setSeenScan] = useState(scannedAt);
+  if (seenScan !== scannedAt) {
+    // A scan just finished, so its list replaces this one without waiting for the next refresh.
+    setSeenScan(scannedAt);
+    refresh();
+  }
   return (
     <section className="usage-section" aria-labelledby="cleanup-heading">
       <div className="section-heading">
@@ -397,7 +592,7 @@ export default function DownloadCleanup() {
       )}
       <StaleNotice stale={stale} lastUpdatedAt={lastUpdatedAt} onRetry={refresh} />
       {!cleanup && !error && <Card><Empty>Loading downloads…</Empty></Card>}
-      {cleanup && (cleanup.status === "ready" ? <CleanupResults cleanup={cleanup} /> : (
+      {cleanup && (cleanup.status === "ready" ? <CleanupWithRemoval cleanup={cleanup} onFinished={refresh} /> : (
         <Card className="usage-card">
           <p>{cleanup.guidance}</p>
           <Link className="secondary link-button" to="/settings#integrations">Integration settings</Link>

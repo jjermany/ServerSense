@@ -12,6 +12,7 @@ import logging
 import os
 import posixpath
 import re
+import shutil
 import stat
 import threading
 import time
@@ -30,11 +31,17 @@ logger = logging.getLogger(__name__)
 
 SETTING_KEY = "share_usage"
 SNAPSHOT_KEY = "share_usage_snapshot"
+# Its own row: a running scan rewrites SETTING_KEY and must never restore an older choice.
+FILE_ACCESS_KEY = "storage_file_access"
 SCAN_INTERVALS = {"manual": None, "daily": timedelta(days=1), "weekly": timedelta(days=7)}
 DEFAULT_INTERVAL = "weekly"
+FILE_ACCESS = ("read_only", "allow_delete")
 MAX_ENTRIES = 10_000_000
 MAX_SCAN_SECONDS = 3600
 MAX_SHARES = 200
+# Share of the progress bar for the directory walk; judging downloads follows it.
+MEASURED_PERCENT = 95
+CHECKING_PERCENT = 97
 MAX_EXCLUDED = 50
 MAX_FOLDERS_PER_SHARE = 20
 MAX_TRACKED_HARDLINKS = 500_000
@@ -84,6 +91,77 @@ class ShareScanError(ValueError):
         super().__init__(reason)
         self.reason = reason
         self.share = share
+
+
+class ScanProgress:
+    """Live progress of the running scan, kept in memory only.
+
+    The scan thread writes it and request threads read it. Every field is one plain
+    assignment, so a reader sees a slightly old value at worst.
+    """
+
+    def __init__(self, expected_items: int = 0) -> None:
+        self.started = time.monotonic()
+        self.phase = "connecting"
+        self.expected_items = expected_items
+        self.expected_bytes = 0
+        self.scan: _Scan | None = None
+
+    def measure(self, scan: "_Scan", volumes: list[str]) -> None:
+        if not self.expected_items:
+            # A first scan has no earlier count to compare with, so use the space in use.
+            self.expected_bytes = _used_bytes(volumes)
+        self.scan = scan
+        self.phase = "measuring"
+
+    def public(self) -> dict[str, Any]:
+        scan, phase = self.scan, self.phase
+        items = scan.entries if scan else 0
+        measured = scan.measured_bytes if scan else 0
+        percent: int | None = None
+        if phase == "checking":
+            percent = CHECKING_PERCENT
+        elif phase == "measuring" and self.expected_items:
+            percent = MEASURED_PERCENT * items // self.expected_items
+        elif phase == "measuring" and self.expected_bytes:
+            percent = MEASURED_PERCENT * measured // self.expected_bytes
+        if percent is not None and phase == "measuring":
+            # The total is an estimate, so the bar waits below the end until the scan is done.
+            percent = min(percent, MEASURED_PERCENT)
+            if self.expected_bytes and measured > self.expected_bytes:
+                # The space in use was understated (a ZFS root does not count its datasets).
+                percent = None
+        return {
+            "phase": phase,
+            "percent": percent,
+            "current_share": scan.current_share if scan and phase == "measuring" else None,
+            "items_checked": items,
+            "expected_items": self.expected_items or None,
+            "measured_bytes": measured,
+            "expected_bytes": self.expected_bytes or None,
+            "elapsed_seconds": int(time.monotonic() - self.started),
+        }
+
+
+# Held by a scan or by a removal of downloads, so a scan never measures files being removed.
+storage_work = threading.Lock()
+# Only one scan runs at a time, in this process.
+_progress: ScanProgress | None = None
+
+
+def _used_bytes(paths: list[str]) -> int:
+    total = 0
+    for path in paths:
+        try:
+            total += shutil.disk_usage(path).used
+        except OSError:
+            continue
+    return total
+
+
+def _scan_progress(status: str) -> dict[str, Any] | None:
+    current = _progress
+    return current.public() if current and status == "scanning" else None
 
 
 def validate_scan_path(value: str) -> str:
@@ -154,6 +232,7 @@ class _Scan:
         self.started = time.monotonic()
         self.excluded = excluded
         self.entries = 0
+        self.measured_bytes = 0
         self.shares: dict[str, dict[str, Any]] = {}
         self.volumes: list[dict[str, Any]] = []
         # Identity of each multiply-linked file -> [charged share, charged folder, names left].
@@ -249,6 +328,7 @@ class _Scan:
         else:
             share["single_link_bytes"] += size
         share["bytes"] += size
+        self.measured_bytes += size
         share["file_count"] += 1
         if scope == "array":
             share["array_bytes"] += size
@@ -503,6 +583,7 @@ def scan_storage(
     path: Path | str,
     excluded_shares: list[str] | None = None,
     watch: download_cleanup.DownloadWatch | None = None,
+    progress: ScanProgress | None = None,
 ) -> dict[str, Any]:
     """Measure share usage below ``path``. Raises ShareScanError with a safe reason."""
     root = os.fspath(path)
@@ -534,6 +615,8 @@ def scan_storage(
         volumes = [(root, "shares", "combined")]
     if watch:
         watch.locate([volume[0] for volume in volumes], scan.excluded, scan.check)
+    if progress:
+        progress.measure(scan, [volume[0] for volume in volumes])
     for volume_path, name, scope in volumes:
         _scan_volume(scan, volume_path, name, scope)
     scan.check()
@@ -591,9 +674,26 @@ def _write(db: Session, key: str, value: dict[str, Any]) -> None:
         db.add(Setting(key=key, value=value, secret=False))
 
 
+def file_access(db: Session) -> str:
+    row = db.get(Setting, FILE_ACCESS_KEY)
+    # Anything unexpected means read-only.
+    return FILE_ACCESS[1] if row and row.value.get("mode") == FILE_ACCESS[1] else FILE_ACCESS[0]
+
+
+def deleting_allowed(db: Session) -> bool:
+    _, value = _stored(db)
+    return bool(value.get("enabled")) and file_access(db) == FILE_ACCESS[1]
+
+
+def can_delete_files() -> bool:
+    """Whether the container may write to the user shares at all."""
+    return os.access("/mnt/user", os.W_OK)
+
+
 def public_settings(db: Session) -> dict[str, Any]:
     _, value = _stored(db)
     enabled = bool(value.get("enabled"))
+    access = file_access(db)
     data = _snapshot(db, value) if enabled else None
     status = str(value.get("scan_status") or "pending") if enabled else "not_configured"
     return {
@@ -601,8 +701,12 @@ def public_settings(db: Session) -> dict[str, Any]:
         "path": str(value.get("path") or ""),
         "interval": str(value.get("interval") or DEFAULT_INTERVAL),
         "excluded_shares": list(value.get("excluded_shares") or []),
+        "file_access": access,
+        # None when it does not matter yet, so the page only warns when it does.
+        "storage_writable": can_delete_files() if access != FILE_ACCESS[0] else None,
         "scan_status": status,
         "scan_requested": bool(value.get("scan_requested")),
+        "scan_progress": _scan_progress(status),
         "scan_failure": value.get("scan_failure") if status == "failed" else None,
         "scan_failure_share": value.get("scan_failure_share") if status == "failed" else None,
         "scan_captured_at": value.get("scan_captured_at") if data else None,
@@ -617,6 +721,11 @@ def public_settings(db: Session) -> dict[str, Any]:
 def save_settings(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_settings(payload)
     _, value = _stored(db)
+    # Left out means unchanged.
+    if (access := payload.get("file_access")) is not None:
+        if access not in FILE_ACCESS:
+            raise ValueError("File access must be read-only or allow deleting")
+        _write(db, FILE_ACCESS_KEY, {"mode": access})
     changed = settings_fingerprint(normalized) != settings_fingerprint(value) or bool(
         normalized["enabled"]
     ) != bool(value.get("enabled"))
@@ -711,6 +820,7 @@ def download_results(db: Session, safe_limit: int, review_limit: int) -> dict[st
         "captured_at_local_display": format_local_datetime(db, captured) if captured else None,
         "scan_running_or_queued": settings["scan_status"] == "scanning"
         or settings["scan_requested"],
+        "delete_allowed": settings["file_access"] == FILE_ACCESS[1],
     } | download_cleanup.public_view(_snapshot(db, value), safe_limit, review_limit)
 
 
@@ -719,22 +829,78 @@ def download_cleanup_tool(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     return download_results(db, limit, limit)
 
 
-def download_commands(db: Session, ids: list[str]) -> dict[str, Any]:
+def scan_evidence(db: Session) -> tuple[dict[str, Any], datetime | None, str, datetime]:
+    """The last scan's data, when it finished, its path, and when it started."""
     _, value = _stored(db)
     data = _snapshot(db, value) if value.get("enabled") else None
     if data is None:
         raise ValueError("Run a storage usage scan first")
     captured = _parse_time(value.get("scan_captured_at"))
-    return download_cleanup.build_commands(db, data, captured, str(value.get("path")), ids)
+    started = _parse_time(value.get("scan_attempted_at"))
+    if started is None or (captured and started > captured):
+        # A newer scan failed, so when this one read a file is no longer known.
+        took = timedelta(seconds=float(data.get("duration_seconds") or 0) + MAX_SCAN_SECONDS)
+        started = (captured or datetime.now(UTC)) - took
+    return data, captured, str(value.get("path")), started
+
+
+def download_commands(db: Session, ids: list[str]) -> dict[str, Any]:
+    data, captured, path, _ = scan_evidence(db)
+    return download_cleanup.build_commands(db, data, captured, path, ids)
+
+
+def forget_downloads(db: Session, ids: set[str]) -> None:
+    """Drop removed downloads from the last scan's list, so nobody has to scan again."""
+    row = db.get(Setting, SNAPSHOT_KEY)
+    data = row.value.get("data") if row else None
+    downloads = data.get("downloads") if isinstance(data, dict) else None
+    if row is None or not ids or not isinstance(downloads, dict) or not downloads.get("items"):
+        return
+    updated = dict(downloads)
+    kept = []
+    for item in downloads["items"]:
+        if item["id"] not in ids:
+            kept.append(item)
+            continue
+        groups = ["safe" if item["safe"] else "leftover"]
+        if not item["in_qbittorrent"]:
+            groups.append("not_in_qbittorrent")
+        for group in groups:
+            total = updated.get(group) or {"count": 0, "bytes": 0}
+            updated[group] = {
+                "count": max(0, int(total["count"]) - 1),
+                "bytes": max(0, int(total["bytes"]) - int(item["reclaimable_bytes"])),
+            }
+    updated["items"] = kept
+    row.value = dict(row.value) | {"data": dict(data or {}) | {"downloads": updated}}
 
 
 def collect_share_usage(db: Session, now: datetime | None = None) -> bool:
     """Run one scan when it is due. Returns True when a scan was attempted."""
+    global _progress
     now = now or datetime.now(UTC)
     _, value = _stored(db)
     if not scan_due(value, now):
         return False
-    fingerprint = settings_fingerprint(value)
+    if not storage_work.acquire(blocking=False):
+        # Downloads are being removed. The scan stays due and runs afterwards.
+        return False
+    try:
+        previous = _snapshot(db, value) or {}
+        progress = _progress = ScanProgress(int(previous.get("entries") or 0))
+        return _run_scan(db, value, settings_fingerprint(value), now, progress)
+    finally:
+        _progress = None
+        storage_work.release()
+
+
+def _run_scan(
+    db: Session,
+    value: dict[str, Any],
+    fingerprint: str,
+    now: datetime,
+    progress: ScanProgress,
+) -> bool:
     value["scan_status"] = "scanning"
     value["scan_requested"] = False
     value["scan_attempted_at"] = now.isoformat()
@@ -749,7 +915,9 @@ def collect_share_usage(db: Session, now: datetime | None = None) -> bool:
             validate_scan_path(str(value["path"])),
             value["excluded_shares"],
             context.watch if context else None,
+            progress,
         )
+        progress.phase = "checking"
         data["downloads"] = _finish_downloads(context, downloads_status)
     except ShareScanError as exc:
         failure = exc
@@ -855,6 +1023,8 @@ def share_usage(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         )
         return result
     result["scan_running_or_queued"] = status == "scanning" or settings["scan_requested"]
+    if settings["scan_progress"]:
+        result["scan_progress"] = settings["scan_progress"]
     if status == "failed":
         result["failure"] = FAILURE_GUIDANCE.get(
             str(settings["scan_failure"]), "The last scan did not finish."

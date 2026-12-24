@@ -115,6 +115,9 @@ Last updated: 2026-10-21
 - [x] opt-in read-only library scans measure title folders and subfolders and expose logical library size changes to SENSE without paths or a filesystem tool
 - [x] opt-in storage usage scan: per-share and top-folder allocated sizes with hardlinks counted once, cross-share hardlink and same-size duplicate evidence, array reconciliation for the Unraid disk layout, bounded and interruptible on its own loop, exposed to SENSE (`get_share_usage`) and the Storage page
 - [x] read-only qBittorrent and Plex integrations that identify removable downloads from seed time, import history, library copies on disk and Plex use, exposed to SENSE (`get_download_cleanup`), with a self-checking delete command the administrator runs, and a separate list of leftovers no connected app knows
+- [x] opt-in deletion of selected downloads (read-only by default): typed confirmation, every check repeated right before each removal, torrents removed through qBittorrent, progress, stop and skip reasons, never available to SENSE
+- [x] storage scan progress with an estimated percentage and phase in Settings and on the Storage page
+- [x] Settings → Integrations shows apps, library folders and scan settings as compact status rows that open one form at a time
 - [x] Settings library paths open a bounded directory picker for the signed-in administrator
 - [x] migration upgrade/downgrade/upgrade round trip
 - [x] Python and npm dependency audits report no known vulnerabilities

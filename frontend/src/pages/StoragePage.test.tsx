@@ -298,7 +298,7 @@ describe("storage live telemetry", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("keeps leftovers apart, without selecting them all at once", async () => {
+  it("keeps leftovers apart and warns about them, with their own select all", async () => {
     mockCleanup(() => Promise.resolve({
       commands: [{ kind: "leftovers", count: 1, bytes: 50, command: "bash leftover" }], skipped: 0,
     }), {
@@ -314,8 +314,9 @@ describe("storage live telemetry", () => {
     fireEvent.click(screen.getByRole("button", { name: /Leftovers/ }));
     const leftover = screen.getByRole("checkbox", { name: /Show\.S08.*Unchanged 12 days/ });
     expect(leftover).not.toBeChecked();
-    expect(screen.queryByRole("checkbox", { name: /Select all/ })).toBeNull();
-    fireEvent.click(leftover);
+    expect(screen.getByText(/may be your only copy/)).toBeVisible();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 1" }));
+    expect(leftover).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Create delete command" }));
     await act(async () => undefined);
     expect(api).toHaveBeenCalledWith("/api/storage/downloads/command", {
@@ -327,6 +328,75 @@ describe("storage live telemetry", () => {
     // Coming back finds the other list's selection untouched.
     fireEvent.click(screen.getByRole("button", { name: /Safe to remove/ }));
     expect(selection()).toHaveTextContent("2 downloads selected");
+  });
+
+  it("offers deleting only when allowed, after typing DELETE, and follows it", async () => {
+    let removal: object = { state: "none" };
+    const usual = (extra: object) => mockCleanup(() => Promise.reject(new Error("unused")), extra);
+    usual({ delete_allowed: false });
+    renderPage();
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: "Delete selected" })).toBeNull();
+    cleanup();
+    clearLiveQueryCache();
+
+    usual({ delete_allowed: true });
+    const base = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path, options) => {
+      if (path !== "/api/storage/downloads/delete") return base(path, options);
+      if (options?.method === "POST") {
+        removal = { state: "running", current: "Movie.2020.Release", total: 2, done: 0, removed_bytes: 0 };
+      }
+      return Promise.resolve(removal);
+    });
+    renderPage();
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete selected" }));
+    const confirm = screen.getByRole("button", { name: "Delete 2 downloads" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Type DELETE to confirm"), { target: { value: "delete" } });
+    expect(confirm).toBeDisabled();
+    // Changing the selection withdraws the confirmation.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Other\.Release/ }));
+    expect(screen.queryByLabelText("Type DELETE to confirm")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 2" }));
+    fireEvent.change(screen.getByLabelText("Type DELETE to confirm"), { target: { value: "DELETE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 downloads" }));
+    await act(async () => undefined);
+    expect(api).toHaveBeenCalledWith("/api/storage/downloads/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids: ["a".repeat(20), "b".repeat(20)], confirmation: "DELETE" }),
+    });
+    expect(screen.getByRole("progressbar", { name: "Deleting downloads" })).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByRole("button", { name: "Delete selected" })).toBeDisabled();
+
+    removal = {
+      state: "finished", finished_at: "2026-12-24T20:00:00Z", total: 2, done: 2, removed: 1,
+      removed_bytes: 40, skipped_count: 1, skipped: [{ name: "Other.Release", reason: "It changed." }],
+    };
+    const loads = () => vi.mocked(api).mock.calls.filter(([path]) => path === "/api/storage/downloads").length;
+    const before = loads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByText("1 download deleted, 40 B freed.")).toBeVisible();
+    expect(screen.getByText("It changed.")).toBeInTheDocument();
+    expect(loads()).toBe(before + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("1 download deleted, 40 B freed.")).toBeNull();
+  });
+
+  it("shows scan progress on the Storage page", async () => {
+    mockUsage(() => Promise.resolve({
+      status: "scanning", scan_running_or_queued: true, guidance: "No completed scan yet.",
+      scan_progress: {
+        phase: "measuring", percent: 12, current_share: "media", items_checked: 9, expected_items: null,
+        measured_bytes: 120, expected_bytes: 1000, elapsed_seconds: 20,
+      },
+    }));
+    renderPage();
+    await act(async () => undefined);
+    expect(screen.getByRole("progressbar", { name: "Storage scan progress" })).toHaveAttribute("aria-valuenow", "12");
+    expect(screen.getByText("120 B of about 1000 B. Less than a minute so far.")).toBeVisible();
   });
 
   it("selects every safe download at once and shows a split command in parts", async () => {

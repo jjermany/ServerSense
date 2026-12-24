@@ -20,11 +20,13 @@ from serversense.models import (
 from serversense.schemas import (
     DashboardResponse,
     DownloadCommandRequest,
+    DownloadDeleteRequest,
     ForecastResponse,
     ForecastWindow,
     StoragePoint,
 )
 from serversense.security import current_user
+from serversense.services import download_removal
 from serversense.services.activity import active_viewers
 from serversense.services.ai_config import read_ai_config
 from serversense.services.collectors import build_collector
@@ -373,6 +375,32 @@ def storage_download_command(
         raise HTTPException(502, "qBittorrent could not be reached to check again") from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/storage/downloads/delete")
+def storage_download_removal(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Progress of the running removal, or the result of the last one."""
+    return download_removal.status(db)
+
+
+@router.post("/storage/downloads/delete")
+def storage_download_delete(
+    payload: DownloadDeleteRequest, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Delete selected downloads, when Settings allows it and DELETE was typed."""
+    try:
+        return download_removal.start(db, payload.ids, payload.confirmation)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "qBittorrent could not be reached to check again") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/storage/downloads/delete/stop")
+def storage_download_delete_stop(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Stop after the download being removed now."""
+    download_removal.cancel()
+    return download_removal.status(db)
 
 
 @router.get("/storage/pools")

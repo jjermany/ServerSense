@@ -140,6 +140,18 @@ export type AIModelInfo = {
 export type ShareScanStatus = "not_configured" | "pending" | "scanning" | "ready" | "failed";
 export type ShareScanInterval = "manual" | "daily" | "weekly";
 export type ShareScanLayout = "unraid_disks" | "user_shares";
+export type ScanProgress = {
+  phase: "connecting" | "measuring" | "checking";
+  /** Null while the length of this phase cannot be estimated. */
+  percent: number | null;
+  current_share: string | null;
+  items_checked: number;
+  expected_items: number | null;
+  measured_bytes: number;
+  expected_bytes: number | null;
+  elapsed_seconds: number;
+};
+export type FileAccess = "read_only" | "allow_delete";
 export type ShareUsageConfig = {
   enabled: boolean;
   path: string;
@@ -147,6 +159,10 @@ export type ShareUsageConfig = {
   excluded_shares: string[];
   scan_status: ShareScanStatus;
   scan_requested: boolean;
+  scan_progress?: ScanProgress | null;
+  file_access?: FileAccess;
+  /** Null while file access is read-only. */
+  storage_writable?: boolean | null;
   scan_failure: string | null;
   scan_failure_share: string | null;
   scan_captured_at: string | null;
@@ -222,6 +238,7 @@ export type DownloadCleanup = {
   guidance?: string;
   captured_at?: string | null;
   scan_running_or_queued?: boolean;
+  delete_allowed?: boolean;
   safe?: DownloadTotal;
   leftover?: DownloadTotal;
   review?: DownloadTotal;
@@ -241,9 +258,24 @@ export type DownloadCommands = {
   commands: { kind: "qbittorrent" | "files" | "leftovers"; count: number; bytes: number; command: string }[];
   skipped: number;
 };
+export type DownloadRemoval = {
+  state: "none" | "running" | "finished";
+  current?: string | null;
+  total?: number;
+  done?: number;
+  removed?: number;
+  removed_bytes?: number;
+  skipped_count?: number;
+  skipped?: { name: string; reason: string }[];
+  stopped?: string | null;
+  /** ServerSense stopped before the end was recorded, so the counts mean nothing. */
+  interrupted?: boolean;
+  finished_at?: string;
+};
 export type ShareUsage = {
   status: ShareScanStatus;
   scan_running_or_queued: boolean;
+  scan_progress?: ScanProgress;
   guidance?: string;
   failure?: string;
   failure_share?: string;

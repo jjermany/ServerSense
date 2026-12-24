@@ -200,7 +200,7 @@ describe("AI settings", () => {
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "unsaved-model" } });
     fireEvent.click(screen.getByRole("link", { name: /Notifications/ }));
     expect(screen.getByRole("heading", { name: "Notification delivery" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Add instance" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Add / })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("link", { name: /Integrations/ }));
     expect(screen.getByRole("heading", { name: "Media integrations" })).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: /SENSE AI/ }));
@@ -595,10 +595,13 @@ describe("AI settings", () => {
     const card = within(await screen.findByRole("region", { name: "Storage usage scan" }));
     expect(card.getByLabelText("Enable storage usage scan")).toBeChecked();
     expect(card.getByLabelText("Storage path")).toHaveValue("/mnt");
-    expect(card.getByText(/Last scan .*(AM|PM).* · 4 shares · 1,234 files · 500 B/)).toBeVisible();
+    expect(card.getByText(/Last scan .*(AM|PM).*: 500 B in 1,234 files across 4 shares/)).toBeVisible();
+    fireEvent.click(card.getByRole("button", { name: /Scan settings.*read-only/ }));
 
     fireEvent.change(card.getByLabelText("Schedule"), { target: { value: "daily" } });
     fireEvent.change(card.getByLabelText(/Excluded shares/), { target: { value: "backups, , isos " } });
+    expect(card.getByLabelText(/File access/)).toHaveValue("read_only");
+    fireEvent.change(card.getByLabelText(/File access/), { target: { value: "allow_delete" } });
     expect(card.getByRole("button", { name: "Scan now" })).toBeDisabled();
     fireEvent.click(card.getByRole("button", { name: "Save storage scan" }));
     expect(await card.findByText("Storage scan saved.")).toBeVisible();
@@ -607,7 +610,9 @@ describe("AI settings", () => {
     );
     expect(JSON.parse(String(put?.[1]?.body))).toEqual({
       enabled: true, path: "/mnt", interval: "daily", excluded_shares: ["backups", "isos"],
+      file_access: "allow_delete",
     });
+    expect(card.getByRole("button", { name: /deleting allowed/ })).toBeVisible();
     expect(card.getByLabelText(/Excluded shares/)).toHaveValue("backups, isos");
     expect(card.getByRole("button", { name: "Scan now" })).toBeEnabled();
   });
@@ -645,6 +650,74 @@ describe("AI settings", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows how far a running scan is and follows it closely", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    let progress: object = {
+      phase: "connecting", percent: null, current_share: null, items_checked: 0, expected_items: 2000,
+      measured_bytes: 0, expected_bytes: null, elapsed_seconds: 5,
+    };
+    mockApi(aiConfig, (path) => path === "/api/settings/share-usage"
+      ? { ...scannedShareUsage, scan_status: "scanning", scan_progress: progress }
+      : undefined);
+    render(<SettingsPage />);
+    const card = within(await screen.findByRole("region", { name: "Storage usage scan" }));
+    const bar = card.getByRole("progressbar", { name: "Storage scan progress" });
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+    expect(card.getByText("Reading your connected apps")).toBeVisible();
+    cleanup();
+
+    vi.useFakeTimers();
+    try {
+      render(<SettingsPage />);
+      await act(async () => undefined);
+      progress = { ...progress, phase: "measuring", percent: 42, current_share: "Movies", items_checked: 884, elapsed_seconds: 130 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
+      expect(screen.getByText("42%")).toBeVisible();
+      expect(screen.getByText("Measuring Movies")).toBeVisible();
+      expect(screen.getByText("884 of about 2,000 files and folders. 2 minutes so far.")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists connected apps on one line each and keeps unsaved input while closed", async () => {
+    window.history.replaceState(null, "", "#integrations");
+    const app = (id: number, provider: string, name: string, more: object = {}) =>
+      ({ id, provider, name, enabled: true, url: `http://${provider}:1`, api_key_configured: true, ...more });
+    const configured = [
+      app(1, "radarr", "Movies", { inventory_captured_at: "2026-10-21T18:00:00Z", inventory_file_count: 6214 }),
+      app(2, "plex", "Living room", { enabled: false }),
+    ];
+    mockApi(aiConfig, (path, options) => {
+      if (path === "/api/integrations/1" && options?.method === "PUT") return { id: 1 };
+      return path === "/api/integrations" ? { available_providers: [], configured } : undefined;
+    });
+    render(<SettingsPage />);
+    const card = within(await screen.findByRole("region", { name: "Media integration settings" }));
+    const movies = card.getByRole("button", { name: /Movies Radarr at radarr:1 6,214 files/ });
+    const plex = card.getByRole("button", { name: /Living room Plex at plex:1 Off/ });
+    expect(card.queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(movies);
+    expect(movies).toHaveAttribute("aria-expanded", "true");
+    fireEvent.change(card.getByRole("textbox", { name: "Instance name" }), { target: { value: "Films" } });
+    const form = card.getByRole("textbox", { name: "Instance name" }).closest("form")!;
+    const secret = within(form).getByLabelText("API key");
+    fireEvent.change(secret, { target: { value: "new-secret" } });
+    // Opening another app closes this one, and says it still has unsaved input.
+    fireEvent.click(plex);
+    expect(card.getAllByRole("textbox", { name: "Instance name" })).toHaveLength(1);
+    expect(movies).toHaveTextContent("Unsaved changes");
+    fireEvent.click(movies);
+    expect(card.getByRole("textbox", { name: "Instance name" })).toHaveValue("Films");
+
+    fireEvent.submit(form);
+    expect(await card.findByText("Changes saved.")).toBeVisible();
+    expect(secret).toHaveValue("");
+    expect(movies).not.toHaveTextContent("Unsaved changes");
   });
 
   it("opens a folder picker from the Browse button", async () => {
@@ -710,9 +783,7 @@ describe("AI settings", () => {
     fireEvent.change(screen.getByPlaceholderText("http://radarr:7878"), {
       target: { value: "http://radarr-anime:7878" },
     });
-    const key = screen.getByLabelText("API key", {
-      selector: '.media-integration-editor.add input',
-    });
+    const key = screen.getByLabelText("API key", { selector: ".add-app input" });
     fireEvent.change(key, { target: { value: "anime-secret" } });
     fireEvent.submit(key.closest("form")!);
 
@@ -740,7 +811,7 @@ describe("AI settings", () => {
     render(<SettingsPage />);
     const name = await screen.findByPlaceholderText("Movies or Anime");
     const form = name.closest("form")!;
-    fireEvent.change(form.querySelector('select[name="provider"]')!, { target: { value: "qbittorrent" } });
+    fireEvent.click(screen.getByLabelText(/^qBittorrent/));
     fireEvent.change(name, { target: { value: "Downloads" } });
     fireEvent.change(screen.getByPlaceholderText("http://qbittorrent:8080"), { target: { value: "http://qb:8080" } });
     fireEvent.change(screen.getByLabelText("qBittorrent username"), { target: { value: "admin" } });

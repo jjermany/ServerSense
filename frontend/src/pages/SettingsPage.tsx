@@ -1,31 +1,29 @@
 import { nonCredentialInput } from "../autofill";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Bell,
   Bot,
   CheckCircle2,
   Database,
-  Folder,
   Download,
   LoaderCircle,
-  Plus,
   Plug,
   Save,
   ShieldCheck,
   SlidersHorizontal,
-  Trash2,
 } from "lucide-react";
 import { api } from "../api";
 import { Card, PageHeader } from "../components/UI";
 import SecuritySettings from "../components/SecuritySettings";
 import SenseAISettings from "../components/SenseAISettings";
+import LibraryFolders, { type LibraryConfig } from "../components/LibraryFolders";
+import MediaIntegrations, { type IntegrationsConfig } from "../components/MediaIntegrations";
 import StorageScanSettings from "../components/StorageScanSettings";
 import { ActionFeedback, type ActionStatus } from "../components/ActionFeedback";
 import { useActionStatus } from "../components/useActionStatus";
 import type { AIConfig, ShareUsageConfig } from "../types";
 import { useTimeZone } from "../timeZoneContext";
-import { formatDateTime } from "../timeFormat";
 type AlertConfig = {
   free_percent_threshold: number;
   forecast_days_threshold: number;
@@ -61,48 +59,6 @@ type GeneralConfig = {
   timezone_configurable: boolean;
   timezone_warning?: string | null;
 };
-type LibraryRoot = {
-  id?: string;
-  name: string;
-  path: string;
-  kind: "movie" | "tv";
-};
-type LibraryConfig = {
-  roots: LibraryRoot[];
-  scan_status: string;
-  scan_captured_at?: string | null;
-  title_count?: number | null;
-  file_count?: number | null;
-  library_display?: string | null;
-};
-type DirectoryListing = {
-  path: string | null;
-  parent: string | null;
-  selectable: boolean;
-  directories: Array<{ name: string; path: string }>;
-  truncated: boolean;
-};
-type IntegrationsConfig = {
-  available_providers: Array<{
-    key: string;
-    name: string;
-    description: string;
-    read_only: boolean;
-  }>;
-  configured: Array<{
-    id: number;
-    provider: string;
-    name: string;
-    enabled: boolean;
-    url: string;
-    api_key_configured: boolean;
-    username?: string;
-    min_seed_days?: number;
-    inventory_status?: string;
-    inventory_captured_at?: string | null;
-    inventory_file_count?: number | null;
-  }>;
-};
 const alertProviderValues = (alerts: AlertConfig) => ({
   notify_storage_low: alerts.notify_storage_low,
   notify_forecast_low: alerts.notify_forecast_low,
@@ -123,58 +79,6 @@ const alertProviderValues = (alerts: AlertConfig) => ({
 });
 const secretPlaceholder = (configured: boolean, empty: string) =>
   configured ? "Configured — leave blank to keep" : empty;
-const SECRET_LABELS: Record<string, string> = {
-  sonarr: "Sonarr or Radarr API key",
-  radarr: "Sonarr or Radarr API key",
-  qbittorrent: "qBittorrent password",
-  plex: "Plex token",
-};
-const URL_EXAMPLES: Record<string, string> = {
-  sonarr: "http://sonarr:8989",
-  radarr: "http://radarr:7878",
-  qbittorrent: "http://qbittorrent:8080",
-  plex: "http://plex:32400",
-};
-const isMediaManager = (provider: string) => provider === "sonarr" || provider === "radarr";
-
-function ConnectionFields({
-  provider,
-  username,
-  minSeedDays,
-  placeholder,
-  required = false,
-}: {
-  provider: string;
-  username?: string;
-  minSeedDays?: number;
-  placeholder?: string;
-  required?: boolean;
-}) {
-  if (provider !== "qbittorrent") {
-    return (
-      <label>
-        {provider === "plex" ? "Plex token" : "API key"}
-        <input {...nonCredentialInput} name="api_key" type="password" placeholder={placeholder} required={required} />
-      </label>
-    );
-  }
-  return (
-    <>
-      <label>
-        qBittorrent username
-        <input {...nonCredentialInput} name="username" defaultValue={username} maxLength={160} />
-      </label>
-      <label>
-        qBittorrent password
-        <input {...nonCredentialInput} name="api_key" type="password" placeholder={placeholder} />
-      </label>
-      <label>
-        Minimum seed time (days)
-        <input {...nonCredentialInput} name="min_seed_days" type="number" min="0" max="3650" step="1" defaultValue={minSeedDays ?? 30} required />
-      </label>
-    </>
-  );
-}
 
 function TestNotificationButton({
   label,
@@ -221,21 +125,13 @@ const sectionFromHash = () => {
 };
 
 export default function SettingsPage() {
-  const { timeZone, setTimeZone } = useTimeZone();
+  const { setTimeZone } = useTimeZone();
   const [config, setConfig] = useState<AIConfig>();
   const [alerts, setAlerts] = useState<AlertConfig>();
   const [general, setGeneral] = useState<GeneralConfig>();
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
-  const [newProvider, setNewProvider] = useState("radarr");
   const [libraries, setLibraries] = useState<LibraryConfig>();
-  const [libraryDraft, setLibraryDraft] = useState<LibraryRoot[]>([]);
   const [shareUsage, setShareUsage] = useState<ShareUsageConfig>();
-  const [pickerIndex, setPickerIndex] = useState<number | null>(null);
-  const [picker, setPicker] = useState<DirectoryListing>();
-  const [pickerError, setPickerError] = useState("");
-  const [pickerLoading, setPickerLoading] = useState(false);
-  const pickerRequestRef = useRef(0);
-  const pickerPanelRef = useRef<HTMLDivElement>(null);
   const { actions, runAction } = useActionStatus();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState("");
@@ -267,7 +163,6 @@ export default function SettingsPage() {
         setGeneral(generalConfig);
         setIntegrations(integrationsConfig);
         setLibraries(libraryConfig);
-        setLibraryDraft(libraryConfig.roots ?? []);
         setShareUsage(shareUsageConfig);
         setLoadState("ready");
       } catch (error) {
@@ -286,12 +181,6 @@ export default function SettingsPage() {
     window.addEventListener("hashchange", updateSection);
     return () => window.removeEventListener("hashchange", updateSection);
   }, []);
-
-  useEffect(() => {
-    if (pickerIndex === null) return;
-    pickerPanelRef.current?.scrollIntoView?.({ block: "nearest" });
-    pickerPanelRef.current?.focus();
-  }, [pickerIndex, picker, pickerError]);
 
   if (loadState !== "ready" || !config || !alerts || !general || !integrations || !libraries || !shareUsage) {
     return (
@@ -421,124 +310,6 @@ export default function SettingsPage() {
           method: "POST",
         }),
       (result) => result.detail,
-    );
-  };
-  const refreshIntegrations = async () => {
-    setIntegrations(await api<IntegrationsConfig>("/api/integrations"));
-  };
-  const closeLibraryPicker = () => {
-    pickerRequestRef.current += 1;
-    setPickerIndex(null);
-    setPicker(undefined);
-    setPickerError("");
-    setPickerLoading(false);
-  };
-  const openLibraryPicker = async (index: number, path?: string) => {
-    const request = ++pickerRequestRef.current;
-    setPickerIndex(index);
-    setPickerError("");
-    setPickerLoading(true);
-    try {
-      const query = path ? `?path=${encodeURIComponent(path)}` : "";
-      const listing = await api<DirectoryListing>(`/api/settings/media-libraries/directories${query}`);
-      if (request !== pickerRequestRef.current) return;
-      setPicker(listing);
-    } catch (error) {
-      if (request !== pickerRequestRef.current) return;
-      setPicker(undefined);
-      setPickerError(error instanceof Error ? error.message : "Folders could not be listed.");
-    } finally {
-      if (request === pickerRequestRef.current) setPickerLoading(false);
-    }
-  };
-  const saveMediaLibraries = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    await runAction(
-      "library-save",
-      "Saving library folders…",
-      async () => {
-        const saved = await api<LibraryConfig>("/api/settings/media-libraries", {
-          method: "PUT",
-          body: JSON.stringify({
-            roots: libraryDraft.map((root) => ({
-              id: root.id,
-              name: root.name,
-              path: root.path,
-              kind: root.kind,
-            })),
-          }),
-        });
-        setLibraries(saved);
-        setLibraryDraft(saved.roots);
-        return saved;
-      },
-      "Library folders saved.",
-    );
-  };
-  const saveMediaIntegration = async (
-    e: FormEvent<HTMLFormElement>,
-    integrationId?: number,
-  ) => {
-    e.preventDefault();
-    const formElement = e.currentTarget;
-    const form = new FormData(formElement);
-    const key = integrationId ? `media-save-${integrationId}` : "media-add";
-    await runAction(
-      key,
-      integrationId ? "Saving integration…" : "Adding integration…",
-      async () => {
-        const result = await api(
-          integrationId
-            ? `/api/integrations/${integrationId}`
-            : "/api/integrations",
-          {
-            method: integrationId ? "PUT" : "POST",
-            body: JSON.stringify({
-              provider: form.get("provider"),
-              name: form.get("name"),
-              url: form.get("url"),
-              api_key: form.get("api_key") || null,
-              ...(form.get("provider") === "qbittorrent" && {
-                username: form.get("username") || null,
-                min_seed_days: Number(form.get("min_seed_days") ?? 30),
-              }),
-              enabled: form.get("enabled") === "on",
-            }),
-          },
-        );
-        await refreshIntegrations();
-        if (!integrationId) formElement.reset();
-        else {
-          // Never leave a submitted credential sitting in the form after saving.
-          const apiKey = formElement.elements.namedItem("api_key");
-          if (apiKey instanceof HTMLInputElement) apiKey.value = "";
-        }
-        return result;
-      },
-      integrationId ? "Integration saved." : "Integration added.",
-    );
-  };
-  const testMediaIntegration = async (integrationId: number) => {
-    await runAction(
-      `media-test-${integrationId}`,
-      "Testing connection…",
-      () =>
-        api<{ detail: string }>(`/api/integrations/${integrationId}/test`, {
-          method: "POST",
-        }),
-      (result) => result.detail,
-    );
-  };
-  const deleteMediaIntegration = async (integrationId: number, name: string) => {
-    if (!window.confirm(`Remove ${name} and its collected activity?`)) return;
-    await runAction(
-      `media-delete-${integrationId}`,
-      "Removing integration…",
-      async () => {
-        await api(`/api/integrations/${integrationId}`, { method: "DELETE" });
-        await refreshIntegrations();
-      },
-      "Integration removed.",
     );
   };
   const createBackup = async () => {
@@ -996,378 +767,12 @@ export default function SettingsPage() {
               </div>
             </form>
           </Card>
-          <Card className="settings-card" hidden={activeSection !== "integrations"} aria-label="Media integration settings">
-            <span id="integrations" />
-            <div className="media-integrations">
-              <div className="settings-title">
-                <span>
-                  <Bot />
-                </span>
-                <div>
-                  <h2>Media integrations</h2>
-                  <p>
-                    Add any number of named Sonarr or Radarr instances. SENSE uses
-                    their normalized, read-only history only while AI is enabled.
-                    Add qBittorrent to see which downloads can be removed, and Plex to
-                    protect every file it plays. ServerSense never deletes anything itself.
-                  </p>
-                </div>
-              </div>
-              {integrations.configured.map((item) => (
-                <form {...nonCredentialInput}
-                  className="media-integration-editor"
-                  key={item.id}
-                  onSubmit={(event) => void saveMediaIntegration(event, item.id)}
-                >
-                  <div className="field-grid three">
-                    <label>
-                      Type
-                      <input {...nonCredentialInput} type="hidden" name="provider" value={item.provider} />
-                      <select value={item.provider} disabled>
-                        <option value="sonarr">Sonarr</option>
-                        <option value="radarr">Radarr</option>
-                        <option value="qbittorrent">qBittorrent</option>
-                        <option value="plex">Plex</option>
-                      </select>
-                    </label>
-                    <label>
-                      Instance name
-                      <input {...nonCredentialInput} name="name" defaultValue={item.name} required />
-                    </label>
-                    <label>
-                      URL
-                      <input {...nonCredentialInput} name="url" type="url" defaultValue={item.url} required />
-                    </label>
-                  </div>
-                  <div className="field-grid">
-                    <ConnectionFields
-                      provider={item.provider}
-                      username={item.username}
-                      minSeedDays={item.min_seed_days}
-                      placeholder={secretPlaceholder(item.api_key_configured, SECRET_LABELS[item.provider] ?? "API key")}
-                    />
-                    <label className="check media-enabled">
-                      <input {...nonCredentialInput} name="enabled" type="checkbox" defaultChecked={item.enabled} />
-                      <span>{isMediaManager(item.provider) ? "Collect AI context" : "Use in storage scans"}</span>
-                    </label>
-                  </div>
-                  <ActionFeedback status={actions[`media-save-${item.id}`]} />
-                  {isMediaManager(item.provider) ? <p className="muted">
-                    Media inventory: {item.inventory_captured_at
-                      ? `${item.inventory_file_count ?? 0} files · Last complete snapshot ${formatDateTime(item.inventory_captured_at, timeZone)}`
-                      : "Waiting for the first complete snapshot"}.
-                    {item.inventory_status === "collection_failed" && " Latest collection failed; the previous snapshot is preserved. Collection retries automatically."}
-                    {" Snapshots run hourly while AI context collection is enabled. The first snapshot establishes a baseline."}
-                  </p> : <p className="muted">
-                    {item.provider === "qbittorrent"
-                      ? "Read during each storage usage scan. Downloads seeded for less than the minimum are never called safe. Leave the username and password empty if qBittorrent does not ask ServerSense to sign in."
-                      : "Read during each storage usage scan. Any download Plex plays is never called safe."}
-                  </p>}
-                  <ActionFeedback status={actions[`media-test-${item.id}`]} />
-                  <ActionFeedback status={actions[`media-delete-${item.id}`]} />
-                  <div className="form-actions media-actions">
-                    <button
-                      className="primary"
-                      disabled={actions[`media-save-${item.id}`]?.phase === "pending"}
-                    >
-                      {actions[`media-save-${item.id}`]?.phase === "pending" ? (
-                        <LoaderCircle className="spin" size={16} />
-                      ) : (
-                        <Save size={16} />
-                      )}
-                      Save {item.name}
-                    </button>
-                    <button
-                      className="secondary"
-                      type="button"
-                      onClick={() => void testMediaIntegration(item.id)}
-                      disabled={actions[`media-test-${item.id}`]?.phase === "pending"}
-                    >
-                      Test connection
-                    </button>
-                    <button
-                      className="secondary danger"
-                      type="button"
-                      onClick={() => void deleteMediaIntegration(item.id, item.name)}
-                      disabled={actions[`media-delete-${item.id}`]?.phase === "pending"}
-                    >
-                      <Trash2 size={16} /> Remove
-                    </button>
-                  </div>
-                </form>
-              ))}
-              <form {...nonCredentialInput}
-                className="media-integration-editor add"
-                onSubmit={(event) => void saveMediaIntegration(event)}
-              >
-                <h4>ADD INTEGRATION</h4>
-                <div className="field-grid three">
-                  <label>
-                    Type
-                    <select name="provider" value={newProvider} onChange={(event) => setNewProvider(event.target.value)}>
-                      <option value="sonarr">Sonarr</option>
-                      <option value="radarr">Radarr</option>
-                      <option value="qbittorrent">qBittorrent</option>
-                      <option value="plex">Plex</option>
-                    </select>
-                  </label>
-                  <label>
-                    Instance name
-                    <input {...nonCredentialInput} name="name" placeholder="Movies or Anime" required />
-                  </label>
-                  <label>
-                    URL
-                    <input {...nonCredentialInput} name="url" type="url" placeholder={URL_EXAMPLES[newProvider]} required />
-                  </label>
-                </div>
-                <div className="field-grid">
-                  <ConnectionFields key={newProvider} provider={newProvider} required />
-                  <label className="check media-enabled">
-                    <input {...nonCredentialInput} name="enabled" type="checkbox" defaultChecked />
-                    <span>{isMediaManager(newProvider) ? "Collect AI context" : "Use in storage scans"}</span>
-                  </label>
-                </div>
-                <ActionFeedback status={actions["media-add"]} />
-                <div className="form-actions">
-                  <button
-                    className="primary"
-                    disabled={actions["media-add"]?.phase === "pending"}
-                  >
-                    {actions["media-add"]?.phase === "pending" ? (
-                      <LoaderCircle className="spin" size={16} />
-                    ) : (
-                      <Plus size={16} />
-                    )}
-                    Add instance
-                  </button>
-                </div>
-              </form>
-            </div>
-          </Card>
-          <Card className="settings-card" hidden={activeSection !== "integrations"} aria-label="Media library folders">
-            <form {...nonCredentialInput} className="media-integrations" onSubmit={(event) => void saveMediaLibraries(event)}>
-              <div className="settings-title">
-                <span>
-                  <Database />
-                </span>
-                <div>
-                  <h2>Library folders</h2>
-                  <p>
-                    Choose each movie or TV library folder. ServerSense measures the files
-                    and subfolders inside each title folder. Paths stay on the server.
-                  </p>
-                </div>
-              </div>
-              <p className="muted">
-                {libraries.scan_captured_at
-                  ? `${libraries.title_count ?? 0} ${(libraries.title_count ?? 0) === 1 ? "title" : "titles"} · ${libraries.file_count ?? 0} ${(libraries.file_count ?? 0) === 1 ? "file" : "files"} · ${libraries.library_display ?? "size unavailable"} · Last complete scan ${formatDateTime(libraries.scan_captured_at, timeZone)}.`
-                  : libraries.roots.length
-                    ? "Waiting for the first complete library scan."
-                    : "No library folders are configured."}
-                {libraries.scan_status === "collection_failed" &&
-                  " Latest scan failed; the previous snapshot is preserved. Scanning retries automatically."}
-                {general.demo_mode
-                  ? " Demo mode does not scan library folders."
-                  : " Scans run hourly after the folders are saved."}
-              </p>
-              {libraryDraft.map((root, index) => (
-                <div className="media-integration-editor" key={root.id ?? `new-${index}`}>
-                  <div className="field-grid three">
-                    <label>
-                      Library name
-                      <input
-                        {...nonCredentialInput}
-                        value={root.name}
-                        onChange={(event) =>
-                          setLibraryDraft((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index ? { ...item, name: event.target.value } : item,
-                            ),
-                          )
-                        }
-                        required
-                      />
-                    </label>
-                    <label>
-                      Type
-                      <select
-                        value={root.kind}
-                        onChange={(event) =>
-                          setLibraryDraft((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index
-                                ? { ...item, kind: event.target.value as "movie" | "tv" }
-                                : item,
-                            ),
-                          )
-                        }
-                      >
-                        <option value="movie">Movies</option>
-                        <option value="tv">TV</option>
-                      </select>
-                    </label>
-                    <label>
-                      Container path
-                      <input
-                        {...nonCredentialInput}
-                        value={root.path}
-                        onChange={(event) =>
-                          setLibraryDraft((current) =>
-                            current.map((item, itemIndex) =>
-                              itemIndex === index ? { ...item, path: event.target.value } : item,
-                            ),
-                          )
-                        }
-                        placeholder="/media/movies"
-                        required
-                      />
-                    </label>
-                  </div>
-                  <div className="form-actions">
-                    <button
-                      className="secondary"
-                      type="button"
-                      onClick={() => void openLibraryPicker(index, root.path || undefined)}
-                    >
-                      <Folder size={16} /> Browse
-                    </button>
-                  </div>
-                  {pickerIndex === index && (
-                    <div
-                      ref={pickerPanelRef}
-                      className="library-picker"
-                      role="dialog"
-                      aria-label="Choose library folder"
-                      tabIndex={-1}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") closeLibraryPicker();
-                      }}
-                    >
-                      <div className="library-picker-bar">
-                        <span>
-                          <strong>Choose library folder</strong>
-                          <b>{picker?.path ?? "Available folders"}</b>
-                        </span>
-                        <button
-                          className="secondary"
-                          type="button"
-                          onClick={closeLibraryPicker}
-                        >
-                          Close
-                        </button>
-                      </div>
-                      {pickerLoading && <p className="muted">Loading folders…</p>}
-                      {pickerError && (
-                        <p className="form-error" role="alert">
-                          {pickerError}{" "}
-                          <button
-                            className="secondary"
-                            type="button"
-                            onClick={() => void openLibraryPicker(index)}
-                          >
-                            Available folders
-                          </button>
-                        </p>
-                      )}
-                      <div className="form-actions">
-                        {picker?.path && (
-                          <button
-                            className="secondary"
-                            type="button"
-                            disabled={pickerLoading}
-                            onClick={() => void openLibraryPicker(index)}
-                          >
-                            Available folders
-                          </button>
-                        )}
-                        {picker?.parent && (
-                          <button
-                            className="secondary"
-                            type="button"
-                            disabled={pickerLoading}
-                            onClick={() => void openLibraryPicker(index, picker.parent ?? undefined)}
-                          >
-                            Up one folder
-                          </button>
-                        )}
-                      </div>
-                      <div className="library-picker-list">
-                        {(picker?.directories ?? []).map((directory) => (
-                          <button
-                            className="secondary"
-                            type="button"
-                            key={directory.path}
-                            disabled={pickerLoading}
-                            onClick={() => void openLibraryPicker(index, directory.path)}
-                          >
-                            <Folder size={16} /> {directory.name}
-                          </button>
-                        ))}
-                      </div>
-                      {picker?.truncated && (
-                        <p className="muted">Only the first folders in this directory are listed.</p>
-                      )}
-                      {picker?.selectable && picker.path && (
-                        <button
-                          className="primary"
-                          type="button"
-                          disabled={pickerLoading}
-                          onClick={() => {
-                            const chosen = picker.path;
-                            if (!chosen) return;
-                            setLibraryDraft((current) =>
-                              current.map((item, itemIndex) =>
-                                itemIndex === index ? { ...item, path: chosen } : item,
-                              ),
-                            );
-                            closeLibraryPicker();
-                          }}
-                        >
-                          Use this folder
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  <div className="form-actions">
-                    <button
-                      className="secondary danger"
-                      type="button"
-                      onClick={() => {
-                        closeLibraryPicker();
-                        setLibraryDraft((current) => current.filter((_, itemIndex) => itemIndex !== index));
-                      }}
-                    >
-                      <Trash2 size={16} /> Remove folder
-                    </button>
-                  </div>
-                </div>
-              ))}
-              <div className="form-actions">
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={libraryDraft.length >= 8}
-                  onClick={() =>
-                    setLibraryDraft((current) => [
-                      ...current,
-                      { name: "", path: "", kind: "movie" },
-                    ])
-                  }
-                >
-                  <Plus size={16} /> Add folder
-                </button>
-                <button className="primary" disabled={actions["library-save"]?.phase === "pending"}>
-                  {actions["library-save"]?.phase === "pending" ? (
-                    <LoaderCircle className="spin" size={16} />
-                  ) : (
-                    <Save size={16} />
-                  )}
-                  Save library folders
-                </button>
-              </div>
-              <ActionFeedback status={actions["library-save"]} />
-            </form>
-          </Card>
+          <MediaIntegrations initialConfig={integrations} active={activeSection === "integrations"} />
+          <LibraryFolders
+            initialConfig={libraries}
+            active={activeSection === "integrations"}
+            demoMode={Boolean(general.demo_mode)}
+          />
           <StorageScanSettings
             initialConfig={shareUsage}
             active={activeSection === "integrations"}

@@ -145,7 +145,7 @@ export default function AuthPage({
             <div>
               <ShieldCheck />
               <span>
-                <b>Private and read-only</b>
+                <b>Private, read-only by default</b>
                 <small>No server-changing AI permissions</small>
               </span>
             </div>

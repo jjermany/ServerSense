@@ -6,7 +6,8 @@ torrent's files, Sonarr/Radarr imported every one that matters and still has a f
 title, and the disk scan saw each of those library files as a separate file outside the
 download folders. Anything unproven is left for review. A leftover is different: no client or
 media manager knows it, so it may be the only copy and only the administrator can choose it.
-ServerSense never deletes; it can only write a command for the administrator to run.
+Nothing here deletes. This module writes a command for the administrator to run, and gives
+``download_removal`` the checks it repeats before it removes anything.
 """
 
 import hashlib
@@ -127,7 +128,7 @@ class Torrent:
         return self.integration_id, self.hash
 
 
-def _url(integration: Integration) -> str:
+def integration_url(integration: Integration) -> str:
     from serversense.services.integrations import normalize_url
 
     return normalize_url(str(integration.config.get("url", "")))
@@ -141,9 +142,9 @@ def _secret(integration: Integration) -> str:
 _TIMEOUT = httpx.Timeout(30, connect=5)
 
 
-def _qb_login(integration: Integration) -> dict[str, str]:
+def qb_login(integration: Integration) -> dict[str, str]:
     """Return request headers for a session. Local-bypass setups need no credentials."""
-    url = _url(integration)
+    url = integration_url(integration)
     headers = {"Referer": url, "Accept": "application/json"}
     username = str(integration.config.get("username") or "")
     if not username:
@@ -203,8 +204,8 @@ def _torrent(integration_id: int, raw: dict[str, Any]) -> Torrent:
 
 def fetch_torrents(integration: Integration) -> list[Torrent]:
     """The complete torrent list, or an error: a partial list would misname files as unused."""
-    headers = _qb_login(integration)
-    url = f"{_url(integration)}/api/v2/torrents/info"
+    headers = qb_login(integration)
+    url = f"{integration_url(integration)}/api/v2/torrents/info"
     torrents: dict[str, Torrent] = {}
     for page in range(MAX_TORRENTS // TORRENT_PAGE + 1):
         payload = http_requests.get(
@@ -240,7 +241,7 @@ def _files(
     """A torrent's (path below the save path, size, selected) entries, or None once removed."""
     try:
         payload = http_requests.get(
-            f"{_url(integration)}/api/v2/torrents/files",
+            f"{integration_url(integration)}/api/v2/torrents/files",
             params={"hash": identity},
             headers=headers,
             timeout=_TIMEOUT,
@@ -265,7 +266,7 @@ def fetch_torrent_files(
     result: dict[str, list[tuple[str, int, bool]]] = {}
     deadline = time.monotonic() + MAX_NETWORK_SECONDS
     try:
-        headers = _qb_login(integration)
+        headers = qb_login(integration)
         for identity in hashes:
             if time.monotonic() > deadline:
                 break
@@ -285,7 +286,7 @@ def _plex_get(integration: Integration, path: str, start: int | None = None) -> 
             "X-Plex-Container-Size": str(PLEX_PAGE),
         }
     payload = http_requests.get(
-        f"{_url(integration)}/{path}", headers=headers, timeout=_TIMEOUT
+        f"{integration_url(integration)}/{path}", headers=headers, timeout=_TIMEOUT
     ).json()
     container = payload.get("MediaContainer") if isinstance(payload, dict) else None
     if not isinstance(container, dict):
@@ -330,9 +331,9 @@ def fetch_plex_files(integration: Integration) -> list[PlexFile]:
 
 def test_connection(integration: Integration) -> dict[str, str]:
     if integration.provider == "qbittorrent":
-        headers = _qb_login(integration)
+        headers = qb_login(integration)
         response = http_requests.get(
-            f"{_url(integration)}/api/v2/app/version", headers=headers, timeout=_TIMEOUT
+            f"{integration_url(integration)}/api/v2/app/version", headers=headers, timeout=_TIMEOUT
         )
         return {"detail": f"Connected to qBittorrent {response.text.strip()[:40]}."}
     sections = _plex_get(integration, "library/sections").get("Directory") or []
@@ -985,6 +986,12 @@ def _leftover_objections(
     return reasons
 
 
+def _location(clients: Iterable[Integration], torrent: Torrent) -> list[str]:
+    """What must stay the same for a torrent to still mean the scanned files."""
+    url = next((integration_url(item) for item in clients if item.id == torrent.integration_id), "")
+    return [url, torrent.parent, torrent.name]
+
+
 def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
     """Judge every watched download that holds space of its own."""
     now = now or datetime.now(UTC)
@@ -1099,6 +1106,11 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
             "ratio": min(torrent.ratio for torrent in torrents) if torrents else None,
             "integration_id": torrents[0].integration_id if torrents else None,
             "hashes": sorted(torrent.hash for torrent in torrents),
+            # Where each torrent kept these files, because qBittorrent deletes wherever it
+            # points when asked, not where the scan looked.
+            "locations": {
+                torrent.hash: _location(context.clients, torrent) for torrent in torrents
+            },
             "library": [[path, size] for path, size in sorted(library.items())] if usable else [],
         }
         results.append(entry)
@@ -1179,8 +1191,8 @@ NOTE = (
     "each of those library files on disk as a separate file. Reclaimable size is only the part "
     "no hardlink shares. Leftovers are not proven safe: no connected qBittorrent, Sonarr or "
     "Radarr knows them, so each may be the only copy or in use by an app that is not "
-    "connected, and only the administrator can decide. ServerSense cannot delete anything: the Storage page writes a command "
-    "for the administrator to run. Never write or suggest a deletion command in an answer."
+    "connected, and only the administrator can decide. You cannot delete anything: the administrator does that "
+    "on the Storage page. Never write or suggest a deletion command in an answer."
 )
 PLEX_NOTES = {
     "ready": "Plex was checked: no safe download is a file Plex plays.",
@@ -1352,18 +1364,18 @@ def _script(items: list[dict[str, Any]], client: Integration | None, leftover: b
     script = script.replace("__NOTICE__", _NOTICES[leftover])
     if client is None:
         return script + _SCRIPT_FILES + _SCRIPT_TAIL
-    connect = _SCRIPT_QBITTORRENT.replace("__URL__", _quote(_url(client))).replace(
+    connect = _SCRIPT_QBITTORRENT.replace("__URL__", _quote(integration_url(client))).replace(
         "__USER__", _quote(str(client.config.get("username") or ""))
     )
     return script + connect + _SCRIPT_TAIL
 
 
-def build_commands(
-    db: Session, data: dict[str, Any], captured: datetime | None, scan_path: str, ids: list[str]
-) -> dict[str, Any]:
-    """Write commands for selected safe or leftover downloads after checking qBittorrent again."""
+def choose(
+    data: dict[str, Any], captured: datetime | None, scan_path: str, ids: list[str]
+) -> list[dict[str, Any]]:
+    """The selected downloads, only if a recent scan listed every one as safe or a leftover."""
     if scan_path not in {"/mnt", "/mnt/user"}:
-        raise ValueError("Commands need the storage scan path to be /mnt or /mnt/user")
+        raise ValueError("Removing downloads needs the storage scan path to be /mnt or /mnt/user")
     if captured is None or datetime.now(UTC) - captured > MAX_COMMAND_SCAN_AGE:
         raise ValueError("The last scan is more than two days old. Run Scan now first")
     stored = {
@@ -1374,6 +1386,42 @@ def build_commands(
     chosen = [stored[identity] for identity in dict.fromkeys(ids) if identity in stored]
     if not chosen or len(chosen) != len(set(ids)):
         raise ValueError("Some selected downloads can no longer be selected. Refresh the page")
+    if any(item["hashes"] and not item.get("locations") for item in chosen):
+        raise ValueError("ServerSense was updated since the last scan. Run Scan now first")
+    return chosen
+
+
+class LiveCheck:
+    """qBittorrent as it is now, to confirm nothing about a download changed since the scan."""
+
+    def __init__(
+        self, clients: dict[int, Integration], disabled: bool, torrents: list[Torrent]
+    ) -> None:
+        self.clients = clients
+        self.disabled = disabled
+        self.minimum = {item.id: minimum_seed_days(item) for item in clients.values()}
+        self.by_key = {torrent.key: torrent for torrent in torrents}
+        self.index = _TorrentIndex(torrents)
+
+    def owners(self, item: dict[str, Any]) -> list[Torrent] | None:
+        """The download's torrents, none for one outside qBittorrent, or None if it changed."""
+        keys = [(item["integration_id"], identity) for identity in item["hashes"]]
+        owners = [self.by_key[key] for key in keys if key in self.by_key]
+        # Any torrent added to, removed from or changed on this download needs a new scan.
+        valid = (
+            len(owners) == len(keys)
+            and all(
+                _location(self.clients.values(), owner) == item["locations"].get(owner.hash)
+                for owner in owners
+            )
+            and not self.index.shared(item["path"], owners)
+            and not _torrent_reasons(owners, self.minimum)
+            and not self.disabled
+        )
+        return owners if valid else None
+
+
+def live_check(db: Session) -> LiveCheck:
     clients = {item.id: item for item in _integrations(db, ("qbittorrent",))}
     disabled = _client_disabled(db)
     db.commit()
@@ -1382,22 +1430,20 @@ def build_commands(
     live: list[Torrent] = []
     for client in clients.values():
         live.extend(fetch_torrents(client))
-    minimum = {item.id: minimum_seed_days(item) for item in clients.values()}
-    by_key = {torrent.key: torrent for torrent in live}
-    index = _TorrentIndex(live)
+    return LiveCheck(clients, disabled, live)
+
+
+def build_commands(
+    db: Session, data: dict[str, Any], captured: datetime | None, scan_path: str, ids: list[str]
+) -> dict[str, Any]:
+    """Write commands for selected safe or leftover downloads after checking qBittorrent again."""
+    chosen = choose(data, captured, scan_path, ids)
+    live = live_check(db)
     groups: dict[int | str | None, list[dict[str, Any]]] = defaultdict(list)
     skipped = 0
     for item in chosen:
-        keys = [(item["integration_id"], identity) for identity in item["hashes"]]
-        owners = [by_key[key] for key in keys if key in by_key]
-        # Any torrent added to, removed from or changed on this download needs a new scan.
-        valid = (
-            len(owners) == len(keys)
-            and not index.shared(item["path"], owners)
-            and not _torrent_reasons(owners, minimum)
-            and not disabled
-        )
-        if valid:
+        owners = live.owners(item)
+        if owners is not None:
             unowned = "leftover" if item.get("leftover") else None
             groups[owners[0].integration_id if owners else unowned].append(item)
         else:
@@ -1408,7 +1454,9 @@ def build_commands(
             "count": len(rows),
             "bytes": sum(int(row["reclaimable_bytes"]) for row in rows),
             "command": _script(
-                rows, clients[key] if isinstance(key, int) else None, leftover=key == "leftover"
+                rows,
+                live.clients[key] if isinstance(key, int) else None,
+                leftover=key == "leftover",
             ),
         }
         for key, chunk in groups.items()

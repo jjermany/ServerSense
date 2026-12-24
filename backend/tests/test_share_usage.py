@@ -458,3 +458,68 @@ def test_unexpected_scan_error_is_recorded_as_failed(
     assert settings["scan_status"] == "failed"
     assert settings["scan_failure"] == "scan_error"
     assert list(share_usage.share_usage(db, {}))[-1] != "shares"  # No snapshot yet.
+
+
+def test_scan_progress_is_reported_only_while_a_scan_runs(
+    db: Session, tmp_path: Path, scannable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        _write(tmp_path / "Movies" / "A" / name, 4000)
+    _enable(db, tmp_path)
+    monkeypatch.setattr(share_usage, "_used_bytes", lambda _: 10**9)
+    seen: list[dict] = []
+    add_file = share_usage._Scan.add_file
+
+    def recording(self: share_usage._Scan, *args: object) -> int:
+        size = add_file(self, *args)
+        seen.append(share_usage.public_settings(db)["scan_progress"])
+        return size
+
+    def finishing(*_: object) -> dict:
+        seen.append(share_usage.share_usage(db, {})["scan_progress"])
+        return {"status": "not_configured"}
+
+    monkeypatch.setattr(share_usage._Scan, "add_file", recording)
+    monkeypatch.setattr(share_usage, "_finish_downloads", finishing)
+    assert share_usage.public_settings(db)["scan_progress"] is None
+    collect_share_usage(db)
+
+    # A first scan is measured against the space in use.
+    assert [item["phase"] for item in seen] == ["measuring"] * 3 + ["checking"]
+    assert seen[0]["current_share"] == "Movies"
+    assert seen[0]["expected_items"] is None
+    assert seen[0]["expected_bytes"] == 10**9
+    assert seen[-1]["percent"] == share_usage.CHECKING_PERCENT
+    assert share_usage.public_settings(db)["scan_progress"] is None
+    assert "scan_progress" not in share_usage.share_usage(db, {})
+
+    # The next one is measured against the last scan's item count, and never reports 100%.
+    _write(tmp_path / "Movies" / "B" / "d.mkv", 4000)
+    _write(tmp_path / "Movies" / "B" / "e.mkv", 4000)
+    seen.clear()
+    share_usage.request_scan(db)
+    collect_share_usage(db)
+    percents = [item["percent"] for item in seen]
+    assert seen[0]["expected_items"] == 3
+    assert percents == sorted(percents)
+    assert percents[0] > 0
+    assert percents[-2] == share_usage.MEASURED_PERCENT
+
+
+def test_scan_progress_clears_when_a_scan_fails(
+    db: Session, tmp_path: Path, scannable: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable(db, tmp_path)
+
+    def broken(*_: object) -> dict:
+        progress = share_usage.public_settings(db)["scan_progress"]
+        # The connected apps are read first, for an unknown time.
+        assert progress["phase"] == "connecting"
+        assert progress["percent"] is None
+        raise ShareScanError("storage_unreadable")
+
+    monkeypatch.setattr(share_usage, "scan_storage", broken)
+    collect_share_usage(db)
+    settings = share_usage.public_settings(db)
+    assert settings["scan_failure"] == "storage_unreadable"
+    assert settings["scan_progress"] is None

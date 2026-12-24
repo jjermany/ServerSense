@@ -2,11 +2,12 @@ import { Fragment, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { formatBytes } from "../api";
-import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
+import { LIVE_REFRESH_INTERVAL_MS, SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import type { ShareFileCategory, ShareUsage, ShareUsageResults, ShareUsageRow } from "../types";
 import DownloadCleanup from "./DownloadCleanup";
+import ScanProgressBar from "./ScanProgressBar";
 import { Card, Empty, StaleNotice } from "./UI";
 
 const INITIAL_SHARES = 15;
@@ -248,15 +249,19 @@ function UsageResults({ usage }: { usage: ShareUsageResults }) {
 }
 
 export default function StorageUsage() {
+  const [following, setFollowing] = useState(false);
   const { data: usage, error, stale, lastUpdatedAt, refresh } = useLiveQuery<ShareUsage>(
     "/api/storage/usage",
-    SLOW_REFRESH_INTERVAL_MS,
+    following ? LIVE_REFRESH_INTERVAL_MS : SLOW_REFRESH_INTERVAL_MS,
   );
   const off = usage?.status === "not_configured";
-  const running = usage?.scan_running_or_queued;
+  const running = Boolean(usage?.scan_running_or_queued);
+  // Follow a scan closely while it runs, then go back to the slow refresh.
+  if (running !== following) setFollowing(running);
+  const progress = usage?.scan_progress;
   return (
     <>
-    {usage && !off && hasResults(usage) && <DownloadCleanup />}
+    {usage && !off && hasResults(usage) && <DownloadCleanup scannedAt={usage.captured_at} />}
     <section className="usage-section" aria-labelledby="usage-heading">
       <div className="section-heading">
         <span className="eyebrow">SHARE BREAKDOWN</span>
@@ -281,6 +286,7 @@ export default function StorageUsage() {
       )}
       {usage && !off && (
         <>
+          {progress && <Card className="usage-card"><ScanProgressBar progress={progress} /></Card>}
           {usage.failure && (
             <div className="form-error" role="alert">
               Latest scan failed. {usage.failure}
@@ -291,10 +297,10 @@ export default function StorageUsage() {
           )}
           {hasResults(usage) ? (
             <>
-              {running && <p className="muted" role="status">A new scan is running or queued. These are the previous results.</p>}
+              {running && <p className="muted" role="status">{progress ? "These are the previous results." : "A new scan is running or queued. These are the previous results."}</p>}
               <UsageResults usage={usage} />
             </>
-          ) : (running || !usage.failure) && (
+          ) : !progress && (running || !usage.failure) && (
             <Card className="usage-card">
               <p role="status">
                 {usage.status === "scanning" ? "Scanning storage now. " : running ? "A scan is queued. " : ""}

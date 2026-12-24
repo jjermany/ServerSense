@@ -41,7 +41,7 @@ def create_backup() -> Path:
 
 
 # Share, folder and library names describe personal content; keep them out of exports.
-_NAME_BEARING_SETTINGS = {"share_usage", "share_usage_snapshot"}
+_NAME_BEARING_SETTINGS = {"share_usage", "share_usage_snapshot", "download_removal"}
 
 
 def _safe_settings(db: Session) -> list[dict[str, Any]]:

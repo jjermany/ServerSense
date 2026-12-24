@@ -173,6 +173,8 @@ class ShareUsageSettings(BaseModel):
     path: str = Field(default="", max_length=240)
     interval: str = Field(default="weekly", pattern="^(manual|daily|weekly)$")
     excluded_shares: list[str] = Field(default_factory=list, max_length=50)
+    # Left out, the saved choice stays.
+    file_access: str | None = Field(default=None, pattern="^(read_only|allow_delete)$")
 
 
 class MediaIntegrationRequest(BaseModel):
@@ -192,6 +194,10 @@ class DownloadCommandRequest(BaseModel):
     ids: list[Annotated[str, Field(pattern="^[0-9a-f]{20}$")]] = Field(
         min_length=1, max_length=3000
     )
+
+
+class DownloadDeleteRequest(DownloadCommandRequest):
+    confirmation: str = Field(max_length=20)
 
 
 class DashboardResponse(BaseModel):
