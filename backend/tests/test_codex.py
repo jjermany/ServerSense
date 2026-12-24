@@ -343,7 +343,8 @@ def test_background_codex_facts_fit_secondary_cap_without_duplication(
     with pytest.raises(codex.CodexError) as failure:
         codex.complete(
             CONFIG | {"context_window": 65536, "max_context_chars": 30000},
-            [{"role": "user", "content": "x" * 31000}],
+            # A 65,536-token context scales the 30,000-character cap to 49,152.
+            [{"role": "user", "content": "x" * 50000}],
             3000,
         )
     assert failure.value.category == "context_limit"

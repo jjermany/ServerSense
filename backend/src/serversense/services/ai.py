@@ -29,6 +29,9 @@ GROUNDED_ANSWER_PROMPT = """Investigate missing evidence using relevant read-onl
 # conservative for mixed prose, JSON telemetry, and tool schemas.
 _ESTIMATED_CHARS_PER_TOKEN = 3
 _REQUEST_FRAMING_TOKENS = 64
+# The prompt character cap grows in proportion to a model's context above this size.
+_PROMPT_CAP_BASE_CONTEXT = 40_000
+_PROMPT_CAP_MAX_SCALE = 4
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,13 @@ def _context_message_char_budget(
         provider_overhead = len(json.dumps(tool_schema, separators=(",", ":")))
     window_budget = max(0, prompt_tokens * _ESTIMATED_CHARS_PER_TOKEN - provider_overhead)
     configured_cap = max(0, int(config.get("max_context_chars", 30_000)))
-    return min(configured_cap, window_budget)
+    # The configured cap is sized for a 40K-token context (a quarter of it). A larger
+    # model gets proportionally more, up to four times the cap; smaller ones keep it.
+    scaled_cap = min(
+        configured_cap * context_window // _PROMPT_CAP_BASE_CONTEXT,
+        configured_cap * _PROMPT_CAP_MAX_SCALE,
+    )
+    return min(max(configured_cap, scaled_cap), window_budget)
 
 
 def _encoded_size(messages: Sequence[dict[str, Any]]) -> int:

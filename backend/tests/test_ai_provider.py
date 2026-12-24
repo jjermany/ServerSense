@@ -110,6 +110,27 @@ def test_context_window_reserves_output_and_tool_schema_capacity() -> None:
     assert _context_message_char_budget(config | {"max_context_chars": 2_000}, []) == 2_000
 
 
+@pytest.mark.parametrize(
+    "context_window,expected",
+    [
+        # Up to a 32K context the fixed cap still applies.
+        (32_768, 30_000),
+        # Larger contexts get a quarter of their window, at 3 characters per token.
+        (65_536, 49_152),
+        (131_072, 98_304),
+        # Very large contexts stop at the upper bound.
+        (262_144, 120_000),
+    ],
+)
+def test_prompt_cap_scales_with_the_model_context(context_window: int, expected: int) -> None:
+    config = {
+        "context_window": context_window,
+        "max_output_tokens": 1024,
+        "max_context_chars": 30_000,
+    }
+    assert _context_message_char_budget(config, []) == expected
+
+
 def test_upcoming_media_follow_up_requires_calendar_tool() -> None:
     history = [
         {"role": "user", "content": "What's being added this week?"},
