@@ -26,8 +26,22 @@ class RoutedRequest:
     references: dict[str, Any] | None = None
 
 
+def _asks_what_to_remove(text: str) -> bool:
+    """Asking what may be deleted, or for the command, is advice; ordering it is an action."""
+    if not any(word in text for word in ("delete", "remove")):
+        return False
+    if any(word in text for word in ("container", "docker", "setting", "alert")):
+        return False
+    return any(
+        phrase in text
+        for phrase in ("what", "which", "can i", "could i", "should i", "safe", "command to")
+    )
+
+
 def classify_intent(question: str) -> Intent:
     text = " ".join(question.lower().split())
+    if _asks_what_to_remove(text):
+        return "recommendation"
     if any(
         phrase in text
         for phrase in (

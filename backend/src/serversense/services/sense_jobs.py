@@ -243,6 +243,20 @@ def queue_position(db: Session, job: AIJob) -> int | None:
     )
 
 
+# Questions about what can be removed.
+_CLEANUP_TERMS = (
+    "delete",
+    "remove",
+    "clean up",
+    "cleanup",
+    "free up",
+    "get rid of",
+    "torrent",
+    "seeding",
+    "seeded",
+    "wasted",
+    "wasting",
+)
 # Questions about what occupies space, rather than how much space there is.
 _SHARE_USAGE_TERMS = (
     "share",
@@ -343,6 +357,11 @@ def _curated_context(
             names.append("get_storage_history")
         else:
             names.append("get_storage_forecast" if intent != "status" else "get_array_status")
+    # "What was deleted?" asks about history, not about what may be removed.
+    cleanup_text = text.replace("deleted", "").replace("removed", "")
+    if any(term in cleanup_text for term in _CLEANUP_TERMS):
+        names.append("get_download_cleanup")
+        tool_arguments["get_download_cleanup"] = {"limit": 10}
     if any(term in text for term in _SHARE_USAGE_TERMS):
         names.append("get_share_usage")
         tool_arguments["get_share_usage"] = {"limit": 3}

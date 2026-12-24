@@ -30,6 +30,8 @@ Optional library-folder scans measure the files and subfolders inside each media
 
 The optional storage usage scan runs on its own slow loop, apart from monitoring. It walks a configured read-only storage root using directory entries and file metadata only, never crosses filesystems or follows links, and stores share and top-level folder totals in settings rows below `/config`. SENSE reads that normalized snapshot through `get_share_usage`; it never receives paths, file names or a filesystem tool.
 
+With qBittorrent connected, `download_cleanup.py` compares its torrents, Sonarr/Radarr history and inventory, Plex file use and the scanned files to mark finished downloads as safe to remove or needing review. SENSE reads the result through `get_download_cleanup`. The Storage page can write a deletion command for the administrator to run; ServerSense itself only reads.
+
 Optional AI dashboard summaries are additive cached events, never replacements for deterministic dashboard insights. A dedicated background loop—not the monitoring loop or dashboard route—builds a bounded snapshot from forecasts, current resources, active alerts, disk/container state, and seven-day normalized media aggregates. Refreshes are limited to six-hour cadence or meaningful alert/media changes after a 15-minute floor. Calls expose no tools, return at most 240 tokens, time out within 90 seconds, retain the last successful result on failure, and are hidden after 12 hours.
 
 Password hashes use Argon2. Session cookies are HttpOnly and SameSite=Strict. Enable secure cookies when serving behind HTTPS. Provider keys are encrypted with Fernet using a key derived from the installation secret; losing or changing that secret makes stored provider keys unreadable.

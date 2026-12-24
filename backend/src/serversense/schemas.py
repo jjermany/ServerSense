@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -176,11 +176,20 @@ class ShareUsageSettings(BaseModel):
 
 
 class MediaIntegrationRequest(BaseModel):
-    provider: str = Field(pattern="^(sonarr|radarr)$")
+    provider: str = Field(pattern="^(sonarr|radarr|qbittorrent|plex)$")
     name: str = Field(min_length=1, max_length=160)
     url: str = Field(min_length=1, max_length=2000)
+    # A Sonarr/Radarr API key, a Plex token, or the qBittorrent password.
     api_key: str | None = Field(default=None, max_length=500)
+    username: str | None = Field(default=None, max_length=160)
+    min_seed_days: int | None = Field(default=None, ge=0, le=3650)
     enabled: bool = True
+
+
+class DownloadCommandRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[Annotated[str, Field(pattern="^[0-9a-f]{20}$")]] = Field(min_length=1, max_length=250)
 
 
 class DashboardResponse(BaseModel):

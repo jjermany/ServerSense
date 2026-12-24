@@ -70,9 +70,31 @@ const usageReady = {
   array_unaccounted_bytes: 210,
 };
 const renderPage = () => render(<StoragePage />, { wrapper: MemoryRouter });
+const item = {
+  id: "a".repeat(20), name: "Movie.2020.Release", titles: ["Movie"], safe: true, in_qbittorrent: true,
+  reclaimable_bytes: 40, file_count: 2, seeding_days: 45, ratio: 1.5, reasons: ["Copied."],
+};
+const cleanupReady = {
+  status: "ready", plex: "not_configured", plex_note: "Plex is not connected.",
+  safe: { count: 2, bytes: 70 }, review: { count: 1, bytes: 9 },
+  review_reasons: [{ reason: "No import record.", count: 1, bytes: 9 }],
+  safe_items: [item, { ...item, id: "b".repeat(20), name: "Other.Release", reclaimable_bytes: 30 }],
+  review_items: [{ ...item, id: "c".repeat(20), name: "Unknown.Release", safe: false, reclaimable_bytes: 9 }],
+};
+const mockCleanup = (command: () => Promise<unknown>) =>
+  vi.mocked(api).mockImplementation((path: string) => {
+    if (path === "/api/storage/usage") return Promise.resolve(usageReady);
+    if (path === "/api/storage/downloads") return Promise.resolve(cleanupReady);
+    if (path === "/api/storage/downloads/command") return command();
+    if (path === "/api/storage/forecast") return Promise.resolve(forecast);
+    return Promise.resolve([]);
+  });
 const mockUsage = (usage: () => Promise<unknown>) =>
   vi.mocked(api).mockImplementation((path: string) => {
     if (path === "/api/storage/usage") return usage();
+    if (path === "/api/storage/downloads") {
+      return Promise.resolve({ status: "not_configured", guidance: "Add qBittorrent." });
+    }
     if (path === "/api/storage/forecast") return Promise.resolve(forecast);
     return Promise.resolve([]);
   });
@@ -244,5 +266,42 @@ describe("storage live telemetry", () => {
     await act(async () => undefined);
     expect(screen.getByRole("table")).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("creates a command only for the selected safe downloads", async () => {
+    mockCleanup(() => Promise.resolve({
+      commands: [{ kind: "qbittorrent", count: 1, bytes: 30, command: "bash safe" }], skipped: 1,
+    }));
+    renderPage();
+    await act(async () => undefined);
+    const create = screen.getByRole("button", { name: "Create delete command" });
+    expect(create).toBeDisabled();
+    expect(screen.getByText("Plex is not connected.")).toBeVisible();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Other\.Release/ }));
+    fireEvent.click(create);
+    await act(async () => undefined);
+    expect(api).toHaveBeenCalledWith("/api/storage/downloads/command", {
+      method: "POST",
+      body: JSON.stringify({ ids: ["b".repeat(20)] }),
+    });
+    expect(screen.getByRole("textbox")).toHaveValue("bash safe");
+    expect(screen.getByText(/1 download left out/)).toBeVisible();
+
+    // A command must never stay on screen beside a different selection.
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    expect(screen.getByText("2 downloads selected, 70 B")).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("explains why a delete command could not be created", async () => {
+    mockCleanup(() => Promise.reject(new Error("Run Scan now first")));
+    renderPage();
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create delete command" }));
+    await act(async () => undefined);
+    expect(screen.getByRole("alert")).toHaveTextContent("Run Scan now first");
   });
 });

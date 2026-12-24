@@ -1,11 +1,11 @@
 const defaults: RequestInit = { credentials: 'include', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-ServerSense-Request': '1' } }
 
 export const API_REQUEST_TIMEOUT_MS = 15_000
-/** Connection tests, model discovery and backups wait on slow external work. */
+/** Connection tests, model discovery, delete commands and backups wait on slow external work. */
 export const LONG_API_REQUEST_TIMEOUT_MS = 180_000
 export const SESSION_EXPIRED_EVENT = 'serversense:session-expired'
 
-const LONG_REQUEST_PATTERN = /\/test(?:$|\?)|^\/api\/settings\/ai(?:\/codex)?\/models(?:$|\?)|^\/api\/system\/backup$/
+const LONG_REQUEST_PATTERN = /\/test(?:$|\?)|^\/api\/storage\/downloads\/command$|^\/api\/settings\/ai(?:\/codex)?\/models(?:$|\?)|^\/api\/system\/backup$/
 
 export const requestTimeoutMs = (path: string) =>
   LONG_REQUEST_PATTERN.test(path) ? LONG_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS

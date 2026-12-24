@@ -22,7 +22,7 @@ from serversense.models import (
 from serversense.services.media_libraries import library_contents
 from serversense.services.metrics import calculate_network_rates
 from serversense.services.permissions import ActionRequest, ActionRisk, policy
-from serversense.services.share_usage import share_usage
+from serversense.services.share_usage import download_cleanup_tool, share_usage
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
@@ -1190,6 +1190,15 @@ def media_library_contents(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
 
 TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
+    "get_download_cleanup": (
+        "Get completed downloads that can be removed safely, with reclaimable size, seed time, ratio and library checks, and those needing review with reasons. Use for what to delete or free up.",
+        {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+            "additionalProperties": False,
+        },
+        download_cleanup_tool,
+    ),
     "get_share_usage": (
         "Get measured disk usage per share and top-level folder, hardlink sharing between shares, files held without a hardlink, possible duplicate copies and the largest files. Use to explain what occupies storage space or why usage exceeds the media libraries.",
         {

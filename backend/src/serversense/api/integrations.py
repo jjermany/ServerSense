@@ -7,6 +7,7 @@ from serversense.db import get_db
 from serversense.models import Integration, MediaActivity, MediaSchedule
 from serversense.schemas import MediaIntegrationRequest
 from serversense.security import current_user
+from serversense.services.download_cleanup import DEFAULT_MIN_SEED_DAYS
 from serversense.services.integrations import DESCRIPTORS, normalize_url, test_integration
 from serversense.services.media_inventory import clear_inventory
 from serversense.services.secrets import encrypt_secret
@@ -26,6 +27,10 @@ def _response(item: Integration) -> dict[str, object]:
         "enabled": item.enabled,
         "url": str(item.config.get("url", "")),
         "api_key_configured": bool(item.config.get("api_key_encrypted")),
+        "username": str(item.config.get("username", "")),
+        "min_seed_days": item.config.get("min_seed_days", DEFAULT_MIN_SEED_DAYS)
+        if item.provider == "qbittorrent"
+        else None,
         "inventory_status": item.config.get("inventory_status", "pending"),
         "inventory_captured_at": item.config.get("inventory_captured_at"),
         "inventory_file_count": item.config.get("inventory_file_count"),
@@ -48,7 +53,12 @@ def _configuration(
     value["url"] = normalize_url(payload.url)
     if payload.api_key:
         value["api_key_encrypted"] = encrypt_secret(payload.api_key)
-    if not value.get("api_key_encrypted"):
+    if payload.provider == "qbittorrent":
+        # A client that trusts the local network needs no sign-in at all.
+        value["username"] = (payload.username or "").strip()
+        if payload.min_seed_days is not None:
+            value["min_seed_days"] = payload.min_seed_days
+    elif not value.get("api_key_encrypted"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "API key is required")
     value.pop("last_collected_at", None)
     return value

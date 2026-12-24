@@ -41,6 +41,10 @@ class IntegrationDescriptor:
 DESCRIPTORS = (
     IntegrationDescriptor("sonarr", "Sonarr", "Explain episode downloads and upgrades."),
     IntegrationDescriptor("radarr", "Radarr", "Explain movie downloads and upgrades."),
+    IntegrationDescriptor(
+        "qbittorrent", "qBittorrent", "Find completed downloads that can be removed."
+    ),
+    IntegrationDescriptor("plex", "Plex", "Protect files Plex plays from cleanup."),
 )
 
 
@@ -74,6 +78,10 @@ def _request(integration: Integration, path: str, params: dict[str, Any] | None 
 
 
 def test_integration(integration: Integration) -> dict[str, str]:
+    if integration.provider in {"qbittorrent", "plex"}:
+        from serversense.services.download_cleanup import test_connection
+
+        return test_connection(integration)
     payload = _request(integration, "system/status")
     if not isinstance(payload, dict):
         raise ValueError("The server returned an unexpected status response")

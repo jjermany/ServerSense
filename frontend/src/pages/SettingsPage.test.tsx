@@ -734,6 +734,30 @@ describe("AI settings", () => {
     });
   });
 
+  it("adds qBittorrent with a sign-in and minimum seed time", async () => {
+    mockApi(aiConfig, (path, options) =>
+      path === "/api/integrations" && options?.method === "POST" ? { id: 9 } : undefined);
+    render(<SettingsPage />);
+    const name = await screen.findByPlaceholderText("Movies or Anime");
+    const form = name.closest("form")!;
+    fireEvent.change(form.querySelector('select[name="provider"]')!, { target: { value: "qbittorrent" } });
+    fireEvent.change(name, { target: { value: "Downloads" } });
+    fireEvent.change(screen.getByPlaceholderText("http://qbittorrent:8080"), { target: { value: "http://qb:8080" } });
+    fireEvent.change(screen.getByLabelText("qBittorrent username"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("qBittorrent password"), { target: { value: "secret" } });
+    expect(screen.getByLabelText("Minimum seed time (days)")).toHaveValue(30);
+    fireEvent.change(screen.getByLabelText("Minimum seed time (days)"), { target: { value: "14" } });
+    fireEvent.submit(form);
+    await waitFor(() => {
+      const create = vi.mocked(api).mock.calls.find(
+        ([path, options]) => path === "/api/integrations" && options?.method === "POST");
+      expect(JSON.parse(String(create?.[1]?.body))).toEqual({
+        provider: "qbittorrent", name: "Downloads", url: "http://qb:8080", api_key: "secret",
+        username: "admin", min_seed_days: 14, enabled: true,
+      });
+    });
+  });
+
   it("offers reasoning toggles and the detected context for an Ollama thinking model", async () => {
     mockApi({ ...aiConfig, provider: "ollama", model: "qwen3:4b", reasoning_effort: "on" }, (path) =>
       path.startsWith("/api/settings/ai/model-info?target=primary") ? thinkingToggle : undefined);

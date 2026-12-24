@@ -1,7 +1,9 @@
 """Bounded, read-only measurement of what occupies shares, with hardlink awareness.
 
 The scan reads directory entries and file metadata only; it never opens a file. It
-stores share and top-level folder names, sizes and counts, never file names or paths.
+stores share and top-level folder names, sizes and counts, never file names or
+paths. With qBittorrent connected it also stores the names of finished downloads (see
+``download_cleanup``).
 """
 
 import hashlib
@@ -20,6 +22,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from serversense.models import Setting
+from serversense.services import download_cleanup
 from serversense.services.storage import current_storage_reading
 from serversense.services.timezones import format_local_datetime
 
@@ -144,7 +147,10 @@ def _allocated(info: os.stat_result) -> int:
 
 
 class _Scan:
-    def __init__(self, excluded: set[str]) -> None:
+    def __init__(
+        self, excluded: set[str], watch: download_cleanup.DownloadWatch | None = None
+    ) -> None:
+        self.watch = watch
         self.started = time.monotonic()
         self.excluded = excluded
         self.entries = 0
@@ -282,18 +288,28 @@ class _Scan:
 
 
 def _walk(
-    scan: _Scan, top: str, device: int, share: dict[str, Any], folder: str, scope: str
+    scan: _Scan,
+    top: str,
+    device: int,
+    share: dict[str, Any],
+    folder: str,
+    scope: str,
+    relative: str,
+    item: str | None,
 ) -> int:
     """Count every regular file below ``top`` without following links."""
     total = 0
-    pending = [(top, device)]
+    watch = scan.watch
+    pending = [(top, device, relative, item)]
     while pending:
         scan.check()
-        directory, device = pending.pop()
+        directory, device, relative, item = pending.pop()
         try:
             names = os.listdir(directory)
         except OSError:
             scan.unreadable_directories += 1
+            if watch:
+                watch.unreadable(item)
             continue
         for name in names:
             scan.entries += 1
@@ -305,18 +321,28 @@ def _walk(
             try:
                 info = os.lstat(path)
             except OSError:
+                if watch:
+                    watch.unreadable(watch.child_item(relative, name, item))
                 continue
             mode = info.st_mode
             if stat.S_ISDIR(mode):
                 if scan.enter(info, device):
-                    pending.append((path, info.st_dev))
+                    owner = watch.child_item(relative, name, item) if watch else None
+                    pending.append((path, info.st_dev, f"{relative}/{name}", owner))
             elif stat.S_ISREG(mode):
                 total += scan.add_file(share, folder, scope, name, info)
+                if watch:
+                    owner = watch.child_item(relative, name, item)
+                    watch.observe(relative, name, owner, info, _allocated(info))
+            elif watch and stat.S_ISLNK(mode):
+                watch.observe_link(path)
     return total
 
 
 def _directories(
-    path: str, links: list[str] | None = None
+    path: str,
+    links: list[str] | None = None,
+    watch: download_cleanup.DownloadWatch | None = None,
 ) -> tuple[list[tuple[str, os.stat_result]], list[tuple[str, Any]]]:
     directories: list[tuple[str, os.stat_result]] = []
     files: list[tuple[str, Any]] = []
@@ -329,8 +355,11 @@ def _directories(
             directories.append((name, info))
         elif stat.S_ISREG(info.st_mode):
             files.append((name, info))
-        elif stat.S_ISLNK(info.st_mode) and links is not None and len(links) < MAX_EXCLUDED:
-            links.append(_clean_name(name))
+        elif stat.S_ISLNK(info.st_mode):
+            if links is not None and len(links) < MAX_EXCLUDED:
+                links.append(_clean_name(name))
+            if watch:
+                watch.observe_link(os.path.join(path, name))
     return directories, files
 
 
@@ -342,7 +371,7 @@ def _is_download_share(name: str) -> bool:
 def _scan_volume(scan: _Scan, path: str, name: str, scope: str) -> None:
     try:
         device = os.lstat(path).st_dev
-        shares, loose = _directories(path, scan.linked_shares)
+        shares, loose = _directories(path, scan.linked_shares, scan.watch)
     except OSError as exc:
         raise ShareScanError("storage_unreadable") from exc
     volume: dict[str, Any] = {"name": name, "scope": scope, "bytes": 0, "file_count": 0}
@@ -367,13 +396,16 @@ def _scan_volume(scan: _Scan, path: str, name: str, scope: str) -> None:
         share = scan.share(display)
         share_path = os.path.join(path, share_name)
         try:
-            folders, files = _directories(share_path)
+            folders, files = _directories(share_path, watch=scan.watch)
         except OSError:
             scan.unreadable_directories += 1
             continue
         for file_name, info in files:
             scan.entries += 1
             volume["bytes"] += scan.add_file(share, LOOSE_FOLDER, scope, file_name, info)
+            if scan.watch:
+                owner = scan.watch.child_item(share_name, file_name, None)
+                scan.watch.observe(share_name, file_name, owner, info, _allocated(info))
         # The same order inside a share: a library folder is charged before a download folder.
         folders.sort(key=lambda item: (_is_download_share(item[0]), item[0].casefold()))
         for folder_name, folder_info in folders:
@@ -386,6 +418,8 @@ def _scan_volume(scan: _Scan, path: str, name: str, scope: str) -> None:
                 share,
                 _clean_name(folder_name) or LOOSE_FOLDER,
                 scope,
+                f"{share_name}/{folder_name}",
+                scan.watch.child_item(share_name, folder_name, None) if scan.watch else None,
             )
     volume["file_count"] = sum(int(item["file_count"]) for item in scan.shares.values()) - before
     # A hardlink cannot leave its volume, so open links need not be remembered further.
@@ -465,7 +499,11 @@ def _duplicates(scan: _Scan) -> dict[str, Any]:
     }
 
 
-def scan_storage(path: Path | str, excluded_shares: list[str] | None = None) -> dict[str, Any]:
+def scan_storage(
+    path: Path | str,
+    excluded_shares: list[str] | None = None,
+    watch: download_cleanup.DownloadWatch | None = None,
+) -> dict[str, Any]:
     """Measure share usage below ``path``. Raises ShareScanError with a safe reason."""
     root = os.fspath(path)
     try:
@@ -475,7 +513,7 @@ def scan_storage(path: Path | str, excluded_shares: list[str] | None = None) -> 
         children, _ = _directories(root)
     except OSError as exc:
         raise ShareScanError("storage_unavailable") from exc
-    scan = _Scan({name.casefold() for name in excluded_shares or []})
+    scan = _Scan({name.casefold() for name in excluded_shares or []}, watch)
     disks = [(name, info) for name, info in children if _ARRAY_DISK.match(name)]
     names = {name for name, _info in children}
     # A pool-only Unraid server has no diskN, but still has the repeating user views.
@@ -483,18 +521,21 @@ def scan_storage(path: Path | str, excluded_shares: list[str] | None = None) -> 
         # An Unraid /mnt layout: measure each array disk and pool once, directly.
         layout = "unraid_disks"
         disks.sort(key=lambda item: int(item[0][4:]))
-        for name, _info in disks:
-            _scan_volume(scan, os.path.join(root, name), name, "array")
+        volumes = [(os.path.join(root, name), name, "array") for name, _info in disks]
         for name, info in children:
             if _ARRAY_DISK.match(name) or name in _UNRAID_NON_POOLS or name.startswith("."):
                 continue
             # A pool is its own mounted filesystem; a plain folder under the root is not.
             if info.st_dev == root_info.st_dev:
                 continue
-            _scan_volume(scan, os.path.join(root, name), _clean_name(name), "pool")
+            volumes.append((os.path.join(root, name), _clean_name(name), "pool"))
     else:
         layout = "user_shares"
-        _scan_volume(scan, root, "shares", "combined")
+        volumes = [(root, "shares", "combined")]
+    if watch:
+        watch.locate([volume[0] for volume in volumes], scan.excluded, scan.check)
+    for volume_path, name, scope in volumes:
+        _scan_volume(scan, volume_path, name, scope)
     scan.check()
     shares = [_finalize_share(record) for record in scan.shares.values()]
     shares.sort(key=lambda item: (-int(item["bytes"]), str(item["name"]).casefold()))
@@ -635,6 +676,58 @@ def recover_interrupted_scan(db: Session) -> None:
         db.commit()
 
 
+def _prepare_downloads(db: Session) -> tuple[download_cleanup.Context | None, str]:
+    """Optional download evidence. Its failure must never fail the storage scan."""
+    try:
+        return download_cleanup.prepare(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Download cleanup preparation failed: %s", type(exc).__name__)
+        return None, "failed"
+
+
+def _finish_downloads(context: download_cleanup.Context | None, status: str) -> dict[str, Any]:
+    if context is None:
+        return {"status": status}
+    try:
+        return download_cleanup.finish(context)
+    except Exception as exc:
+        logger.warning("Download cleanup analysis failed: %s", type(exc).__name__)
+        return {"status": "failed"}
+
+
+def download_results(db: Session, safe_limit: int, review_limit: int) -> dict[str, Any]:
+    """What can be removed from the download folders, as of the last completed scan."""
+    _, value = _stored(db)
+    settings = public_settings(db)
+    if not settings["enabled"]:
+        return {
+            "status": "scan_off",
+            "guidance": "Turn on the storage usage scan under Settings, Integrations first.",
+        }
+    captured = _parse_time(settings["scan_captured_at"])
+    return {
+        "captured_at": captured.isoformat() if captured else None,
+        "captured_at_local_display": format_local_datetime(db, captured) if captured else None,
+        "scan_running_or_queued": settings["scan_status"] == "scanning"
+        or settings["scan_requested"],
+    } | download_cleanup.public_view(_snapshot(db, value), safe_limit, review_limit)
+
+
+def download_cleanup_tool(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    limit = min(max(int(args.get("limit", 15)), 1), 50)
+    return download_results(db, limit, limit)
+
+
+def download_commands(db: Session, ids: list[str]) -> dict[str, Any]:
+    _, value = _stored(db)
+    data = _snapshot(db, value) if value.get("enabled") else None
+    if data is None:
+        raise ValueError("Run a storage usage scan first")
+    captured = _parse_time(value.get("scan_captured_at"))
+    return download_cleanup.build_commands(db, data, captured, str(value.get("path")), ids)
+
+
 def collect_share_usage(db: Session, now: datetime | None = None) -> bool:
     """Run one scan when it is due. Returns True when a scan was attempted."""
     now = now or datetime.now(UTC)
@@ -650,8 +743,14 @@ def collect_share_usage(db: Session, now: datetime | None = None) -> bool:
     db.commit()
     failure: ShareScanError | None = None
     data: dict[str, Any] = {}
+    context, downloads_status = _prepare_downloads(db)
     try:
-        data = scan_storage(validate_scan_path(str(value["path"])), value["excluded_shares"])
+        data = scan_storage(
+            validate_scan_path(str(value["path"])),
+            value["excluded_shares"],
+            context.watch if context else None,
+        )
+        data["downloads"] = _finish_downloads(context, downloads_status)
     except ShareScanError as exc:
         failure = exc
     except (OSError, ValueError, KeyError):
@@ -711,7 +810,7 @@ EVIDENCE_NOTE = (
     "were not compared, so treat them as candidates. array_unaccounted_bytes is used array "
     "space the scan did not see: filesystem overhead, excluded shares, unreadable folders or "
     "changes since the scan. linked_shares_not_measured are shares that are links to another "
-    "location and were skipped. Only share and top-level folder names are stored."
+    "location and were skipped."
 )
 LAYOUT_NOTES = {
     "unraid_disks": (

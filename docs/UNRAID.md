@@ -17,6 +17,7 @@ Build or pull the ServerSense image, then create a container with:
 - `/var/run/docker.sock` → `/var/run/docker.sock` read-only for container inventory.
 - Optional library scan: if the container already mounts `/mnt/user`, open **Settings → Integrations → Library folders**, click the container path, and choose each movie or TV folder, for example `/mnt/user/Movies`. Otherwise mount each library share read-only, for example `/mnt/user/Movies` → `/media/movies:ro`, and choose `/media/movies`. Do not save `/mnt/user` itself.
 - Optional storage usage scan: add a read-only path mapping `/mnt` → `/mnt`, then open **Settings → Integrations → Storage usage scan**, enter `/mnt`, save and click **Scan now**. This lets SENSE answer what is using array space, including hardlinked and duplicated downloads. The scan reads file sizes only and wakes sleeping disks when it runs.
+- Optional download cleanup: add qBittorrent and Plex under **Settings → Integrations**, click **Scan now**, then select safe downloads on the **Storage** page and paste the generated command into the Unraid terminal. The `/mnt` mapping stays read-only; the command runs on the server, outside ServerSense.
 - `SERVERSENSE_SECRET_KEY` → a stable random 64-character hex string.
 - `TZ=America/Chicago` (or another valid IANA timezone) for every displayed date and time.
 

@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import CursorResult, desc, select, update
 from sqlalchemy.orm import Session
@@ -16,7 +17,13 @@ from serversense.models import (
     Setting,
     User,
 )
-from serversense.schemas import DashboardResponse, ForecastResponse, ForecastWindow, StoragePoint
+from serversense.schemas import (
+    DashboardResponse,
+    DownloadCommandRequest,
+    ForecastResponse,
+    ForecastWindow,
+    StoragePoint,
+)
 from serversense.security import current_user
 from serversense.services.activity import active_viewers
 from serversense.services.ai_config import read_ai_config
@@ -29,7 +36,7 @@ from serversense.services.dashboard_insights import (
 from serversense.services.jobs import wake_dashboard_summary
 from serversense.services.maintenance import create_backup, diagnostic_bundle
 from serversense.services.metrics import calculate_network_rates
-from serversense.services.share_usage import share_usage
+from serversense.services.share_usage import download_commands, download_results, share_usage
 from serversense.services.snapshots import latest_inventory
 from serversense.services.storage import (
     current_storage_forecasts,
@@ -347,6 +354,25 @@ def storage_forecast(db: Session = Depends(get_db)) -> ForecastResponse:
 def storage_usage(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Share and folder usage from the opt-in scan, for the Storage page."""
     return share_usage(db, {"limit": 10})
+
+
+@router.get("/storage/downloads")
+def storage_downloads(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Completed downloads that can be removed, for the Storage page."""
+    return download_results(db, safe_limit=1000, review_limit=100)
+
+
+@router.post("/storage/downloads/command")
+def storage_download_command(
+    payload: DownloadCommandRequest, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Write, never run, a delete command for downloads the last scan marked safe."""
+    try:
+        return download_commands(db, payload.ids)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "qBittorrent could not be reached to check again") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/storage/pools")

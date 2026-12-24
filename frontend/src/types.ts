@@ -203,6 +203,41 @@ export type ShareUsageResults = {
   array_used_bytes?: number;
   array_unaccounted_bytes?: number;
 };
+export type DownloadItem = {
+  id: string;
+  name: string;
+  titles: string[];
+  safe: boolean;
+  in_qbittorrent: boolean;
+  reclaimable_bytes: number;
+  file_count: number;
+  seeding_days: number | null;
+  ratio: number | null;
+  reasons: string[];
+};
+export type DownloadTotal = { count: number; bytes: number };
+export type DownloadCleanup = {
+  status: string;
+  guidance?: string;
+  captured_at?: string | null;
+  scan_running_or_queued?: boolean;
+  safe?: DownloadTotal;
+  review?: DownloadTotal;
+  not_in_qbittorrent?: DownloadTotal;
+  review_reasons?: (DownloadTotal & { reason: string })[];
+  plex?: "ready" | "not_configured" | "unavailable";
+  plex_note?: string;
+  unmatched_torrents?: number;
+  unavailable_managers?: string[];
+  search_incomplete?: boolean;
+  truncated?: boolean;
+  safe_items?: DownloadItem[];
+  review_items?: DownloadItem[];
+};
+export type DownloadCommands = {
+  commands: { kind: "qbittorrent" | "files"; count: number; bytes: number; command: string }[];
+  skipped: number;
+};
 export type ShareUsage = {
   status: ShareScanStatus;
   scan_running_or_queued: boolean;

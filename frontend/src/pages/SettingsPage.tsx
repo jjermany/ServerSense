@@ -96,6 +96,8 @@ type IntegrationsConfig = {
     enabled: boolean;
     url: string;
     api_key_configured: boolean;
+    username?: string;
+    min_seed_days?: number;
     inventory_status?: string;
     inventory_captured_at?: string | null;
     inventory_file_count?: number | null;
@@ -121,6 +123,58 @@ const alertProviderValues = (alerts: AlertConfig) => ({
 });
 const secretPlaceholder = (configured: boolean, empty: string) =>
   configured ? "Configured — leave blank to keep" : empty;
+const SECRET_LABELS: Record<string, string> = {
+  sonarr: "Sonarr or Radarr API key",
+  radarr: "Sonarr or Radarr API key",
+  qbittorrent: "qBittorrent password",
+  plex: "Plex token",
+};
+const URL_EXAMPLES: Record<string, string> = {
+  sonarr: "http://sonarr:8989",
+  radarr: "http://radarr:7878",
+  qbittorrent: "http://qbittorrent:8080",
+  plex: "http://plex:32400",
+};
+const isMediaManager = (provider: string) => provider === "sonarr" || provider === "radarr";
+
+function ConnectionFields({
+  provider,
+  username,
+  minSeedDays,
+  placeholder,
+  required = false,
+}: {
+  provider: string;
+  username?: string;
+  minSeedDays?: number;
+  placeholder?: string;
+  required?: boolean;
+}) {
+  if (provider !== "qbittorrent") {
+    return (
+      <label>
+        {provider === "plex" ? "Plex token" : "API key"}
+        <input {...nonCredentialInput} name="api_key" type="password" placeholder={placeholder} required={required} />
+      </label>
+    );
+  }
+  return (
+    <>
+      <label>
+        qBittorrent username
+        <input {...nonCredentialInput} name="username" defaultValue={username} maxLength={160} />
+      </label>
+      <label>
+        qBittorrent password
+        <input {...nonCredentialInput} name="api_key" type="password" placeholder={placeholder} />
+      </label>
+      <label>
+        Minimum seed time (days)
+        <input {...nonCredentialInput} name="min_seed_days" type="number" min="0" max="3650" step="1" defaultValue={minSeedDays ?? 30} required />
+      </label>
+    </>
+  );
+}
 
 function TestNotificationButton({
   label,
@@ -172,6 +226,7 @@ export default function SettingsPage() {
   const [alerts, setAlerts] = useState<AlertConfig>();
   const [general, setGeneral] = useState<GeneralConfig>();
   const [integrations, setIntegrations] = useState<IntegrationsConfig>();
+  const [newProvider, setNewProvider] = useState("radarr");
   const [libraries, setLibraries] = useState<LibraryConfig>();
   const [libraryDraft, setLibraryDraft] = useState<LibraryRoot[]>([]);
   const [shareUsage, setShareUsage] = useState<ShareUsageConfig>();
@@ -430,7 +485,7 @@ export default function SettingsPage() {
     const key = integrationId ? `media-save-${integrationId}` : "media-add";
     await runAction(
       key,
-      integrationId ? "Saving media manager…" : "Adding media manager…",
+      integrationId ? "Saving integration…" : "Adding integration…",
       async () => {
         const result = await api(
           integrationId
@@ -443,6 +498,10 @@ export default function SettingsPage() {
               name: form.get("name"),
               url: form.get("url"),
               api_key: form.get("api_key") || null,
+              ...(form.get("provider") === "qbittorrent" && {
+                username: form.get("username") || null,
+                min_seed_days: Number(form.get("min_seed_days") ?? 30),
+              }),
               enabled: form.get("enabled") === "on",
             }),
           },
@@ -456,13 +515,13 @@ export default function SettingsPage() {
         }
         return result;
       },
-      integrationId ? "Media manager saved." : "Media manager added.",
+      integrationId ? "Integration saved." : "Integration added.",
     );
   };
   const testMediaIntegration = async (integrationId: number) => {
     await runAction(
       `media-test-${integrationId}`,
-      "Testing media manager…",
+      "Testing connection…",
       () =>
         api<{ detail: string }>(`/api/integrations/${integrationId}/test`, {
           method: "POST",
@@ -474,12 +533,12 @@ export default function SettingsPage() {
     if (!window.confirm(`Remove ${name} and its collected activity?`)) return;
     await runAction(
       `media-delete-${integrationId}`,
-      "Removing media manager…",
+      "Removing integration…",
       async () => {
         await api(`/api/integrations/${integrationId}`, { method: "DELETE" });
         await refreshIntegrations();
       },
-      "Media manager removed.",
+      "Integration removed.",
     );
   };
   const createBackup = async () => {
@@ -949,6 +1008,8 @@ export default function SettingsPage() {
                   <p>
                     Add any number of named Sonarr or Radarr instances. SENSE uses
                     their normalized, read-only history only while AI is enabled.
+                    Add qBittorrent to see which downloads can be removed, and Plex to
+                    protect every file it plays. ServerSense never deletes anything itself.
                   </p>
                 </div>
               </div>
@@ -965,6 +1026,8 @@ export default function SettingsPage() {
                       <select value={item.provider} disabled>
                         <option value="sonarr">Sonarr</option>
                         <option value="radarr">Radarr</option>
+                        <option value="qbittorrent">qBittorrent</option>
+                        <option value="plex">Plex</option>
                       </select>
                     </label>
                     <label>
@@ -977,31 +1040,29 @@ export default function SettingsPage() {
                     </label>
                   </div>
                   <div className="field-grid">
-                    <label>
-                      API key
-                      <input {...nonCredentialInput}
-                        name="api_key"
-                        type="password"
-
-                        placeholder={secretPlaceholder(
-                          item.api_key_configured,
-                          "Sonarr or Radarr API key",
-                        )}
-                      />
-                    </label>
+                    <ConnectionFields
+                      provider={item.provider}
+                      username={item.username}
+                      minSeedDays={item.min_seed_days}
+                      placeholder={secretPlaceholder(item.api_key_configured, SECRET_LABELS[item.provider] ?? "API key")}
+                    />
                     <label className="check media-enabled">
                       <input {...nonCredentialInput} name="enabled" type="checkbox" defaultChecked={item.enabled} />
-                      <span>Collect AI context</span>
+                      <span>{isMediaManager(item.provider) ? "Collect AI context" : "Use in storage scans"}</span>
                     </label>
                   </div>
                   <ActionFeedback status={actions[`media-save-${item.id}`]} />
-                  <p className="muted">
+                  {isMediaManager(item.provider) ? <p className="muted">
                     Media inventory: {item.inventory_captured_at
                       ? `${item.inventory_file_count ?? 0} files · Last complete snapshot ${formatDateTime(item.inventory_captured_at, timeZone)}`
                       : "Waiting for the first complete snapshot"}.
                     {item.inventory_status === "collection_failed" && " Latest collection failed; the previous snapshot is preserved. Collection retries automatically."}
                     {" Snapshots run hourly while AI context collection is enabled. The first snapshot establishes a baseline."}
-                  </p>
+                  </p> : <p className="muted">
+                    {item.provider === "qbittorrent"
+                      ? "Read during each storage usage scan. Downloads seeded for less than the minimum are never called safe. Leave the username and password empty if qBittorrent does not ask ServerSense to sign in."
+                      : "Read during each storage usage scan. Any download Plex plays is never called safe."}
+                  </p>}
                   <ActionFeedback status={actions[`media-test-${item.id}`]} />
                   <ActionFeedback status={actions[`media-delete-${item.id}`]} />
                   <div className="form-actions media-actions">
@@ -1039,13 +1100,15 @@ export default function SettingsPage() {
                 className="media-integration-editor add"
                 onSubmit={(event) => void saveMediaIntegration(event)}
               >
-                <h4>ADD MEDIA MANAGER</h4>
+                <h4>ADD INTEGRATION</h4>
                 <div className="field-grid three">
                   <label>
                     Type
-                    <select name="provider" defaultValue="radarr">
+                    <select name="provider" value={newProvider} onChange={(event) => setNewProvider(event.target.value)}>
                       <option value="sonarr">Sonarr</option>
                       <option value="radarr">Radarr</option>
+                      <option value="qbittorrent">qBittorrent</option>
+                      <option value="plex">Plex</option>
                     </select>
                   </label>
                   <label>
@@ -1054,17 +1117,14 @@ export default function SettingsPage() {
                   </label>
                   <label>
                     URL
-                    <input {...nonCredentialInput} name="url" type="url" placeholder="http://radarr:7878" required />
+                    <input {...nonCredentialInput} name="url" type="url" placeholder={URL_EXAMPLES[newProvider]} required />
                   </label>
                 </div>
                 <div className="field-grid">
-                  <label>
-                    API key
-                    <input {...nonCredentialInput} name="api_key" type="password" required />
-                  </label>
+                  <ConnectionFields key={newProvider} provider={newProvider} required />
                   <label className="check media-enabled">
                     <input {...nonCredentialInput} name="enabled" type="checkbox" defaultChecked />
-                    <span>Collect AI context</span>
+                    <span>{isMediaManager(newProvider) ? "Collect AI context" : "Use in storage scans"}</span>
                   </label>
                 </div>
                 <ActionFeedback status={actions["media-add"]} />

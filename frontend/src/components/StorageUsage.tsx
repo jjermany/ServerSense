@@ -6,6 +6,7 @@ import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
 import { formatDateTime } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import type { ShareFileCategory, ShareUsage, ShareUsageResults, ShareUsageRow } from "../types";
+import DownloadCleanup from "./DownloadCleanup";
 import { Card, Empty, StaleNotice } from "./UI";
 
 const INITIAL_SHARES = 15;
@@ -236,7 +237,7 @@ function UsageResults({ usage }: { usage: ShareUsageResults }) {
                 </li>
               ))}
             </ul>
-            <p className="muted">File names are not stored.</p>
+            <p className="muted">File names are not listed here.</p>
           </Card>
         )}
       </div>
@@ -289,6 +290,7 @@ export default function StorageUsage() {
           {hasResults(usage) ? (
             <>
               {running && <p className="muted" role="status">A new scan is running or queued. These are the previous results.</p>}
+              <DownloadCleanup />
               <UsageResults usage={usage} />
             </>
           ) : (running || !usage.failure) && (
