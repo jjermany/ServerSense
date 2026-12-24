@@ -8,12 +8,18 @@ import { Card, Empty, StaleNotice } from "./UI";
 
 const INITIAL_ITEMS = 20;
 const MAX_SELECTED = 250;
+const COMMAND_LABELS = {
+  qbittorrent: "Command for downloads in qBittorrent",
+  files: "Command for downloads not in qBittorrent",
+  leftovers: "Command for leftovers",
+};
 const downloads = (value: number) => `${value.toLocaleString()} download${value === 1 ? "" : "s"}`;
 
 function details(item: DownloadItem) {
   return [
     item.titles.join(", "),
     item.in_qbittorrent ? "" : "Not in qBittorrent",
+    !item.in_qbittorrent && item.unchanged_days !== undefined ? `Last changed ${item.unchanged_days} day${item.unchanged_days === 1 ? "" : "s"} before the scan` : "",
     item.seeding_days === null ? "" : `Seeded ${item.seeding_days.toLocaleString()} days`,
     item.ratio === null ? "" : `Ratio ${item.ratio}`,
     `${item.file_count.toLocaleString()} file${item.file_count === 1 ? "" : "s"}`,
@@ -23,9 +29,7 @@ function details(item: DownloadItem) {
 function CommandBox({ command }: { command: DownloadCommands["commands"][number] }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState("");
-  const label = command.kind === "qbittorrent"
-    ? "Command for downloads in qBittorrent"
-    : "Command for downloads not in qBittorrent";
+  const label = COMMAND_LABELS[command.kind];
   const copy = async () => {
     try {
       // Browsers only offer the clipboard API over HTTPS; most installs use plain HTTP.
@@ -56,16 +60,18 @@ function CommandBox({ command }: { command: DownloadCommands["commands"][number]
   );
 }
 
-function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
-  const safeItems = cleanup.safe_items ?? [];
-  const reviewItems = cleanup.review_items ?? [];
+function DownloadPicker({ items, label, leftovers = false }: {
+  items: DownloadItem[];
+  label: string;
+  leftovers?: boolean;
+}) {
   const [selected, setSelected] = useState<string[]>([]);
   const [showAll, setShowAll] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<DownloadCommands & { key: string }>();
-  // A refresh can withdraw a download, so only items still listed as safe count.
-  const chosen = safeItems.filter((item) => selected.includes(item.id));
+  // A refresh can withdraw a download, so only items still listed count.
+  const chosen = items.filter((item) => selected.includes(item.id));
   const chosenKey = chosen.map((item) => item.id).join(",");
   const chosenBytes = chosen.reduce((sum, item) => sum + item.reclaimable_bytes, 0);
   const commands = result?.key === chosenKey ? result : undefined;
@@ -91,6 +97,88 @@ function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
   };
   return (
     <>
+      <div className="cleanup-actions">
+        {!leftovers && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={creating}
+          onClick={() => choose(items.slice(0, MAX_SELECTED).map((item) => item.id))}
+        >
+          {items.length > MAX_SELECTED ? `Select largest ${MAX_SELECTED}` : "Select all"}
+        </button>
+        )}
+        <button type="button" className="secondary" disabled={creating || !chosen.length} onClick={() => choose([])}>
+          Clear
+        </button>
+        <span role="status">
+          {chosen.length > 0 ? `${downloads(chosen.length)} selected, ${formatBytes(chosenBytes)}` : "Nothing selected"}
+        </span>
+      </div>
+      <ul className="usage-list cleanup-list" aria-label={label}>
+        {(showAll ? items : items.slice(0, INITIAL_ITEMS)).map((item) => {
+          const checked = selected.includes(item.id);
+          return (
+            <li key={item.id}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={creating || (!checked && chosen.length >= MAX_SELECTED)}
+                  onChange={() => choose(checked
+                    ? selected.filter((id) => id !== item.id)
+                    : [...selected, item.id])}
+                />
+                <span>{item.name}<small>{details(item)}</small></span>
+              </label>
+              <b>{formatBytes(item.reclaimable_bytes)}</b>
+            </li>
+          );
+        })}
+      </ul>
+      {items.length > INITIAL_ITEMS && (
+        <button type="button" className="secondary usage-toggle" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          {showAll ? `Show first ${INITIAL_ITEMS}` : `Show all ${items.length}`}
+        </button>
+      )}
+      <div className="cleanup-actions">
+        <button type="button" className="primary" disabled={creating || !chosen.length} onClick={() => void create()}>
+          {creating
+            ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
+            : <TerminalSquare size={16} aria-hidden="true" />}
+          {creating ? "Checking qBittorrent…" : "Create delete command"}
+        </button>
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {commands && (
+        <>
+          {commands.commands.length > 0 && (
+            <p>
+              {leftovers && <b>These may be your only copies. </b>}
+              Paste this into the Unraid terminal. It checks every download again,
+              shows the list, and deletes nothing until you type DELETE. Deleted
+              downloads cannot be recovered.
+            </p>
+          )}
+          {commands.skipped > 0 && (
+            <p className="cleanup-warning">
+              {downloads(commands.skipped)} left out because qBittorrent changed since the scan.
+              Run Scan now to check again.
+            </p>
+          )}
+          {commands.commands.map((command, index) => <CommandBox key={index} command={command} />)}
+        </>
+      )}
+    </>
+  );
+}
+
+function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
+  const safeItems = cleanup.safe_items ?? [];
+  const leftoverItems = cleanup.leftover_items ?? [];
+  const reviewItems = cleanup.review_items ?? [];
+  return (
+    <>
       <p>
         <b>{formatBytes(cleanup.safe?.bytes ?? 0)}</b> in {downloads(cleanup.safe?.count ?? 0)} can
         be removed safely.
@@ -101,84 +189,25 @@ function CleanupResults({ cleanup }: { cleanup: Cleanup }) {
       )}
       {(cleanup.unavailable_managers?.length ?? 0) > 0 && (
         <p className="cleanup-warning">
-          {cleanup.unavailable_managers?.join(", ")} could not be fully read, so downloads it imported may be missing from the safe list.
+          {cleanup.unavailable_managers?.join(", ")} could not be fully read or is turned off, so safe downloads may be missing and leftovers are not listed.
         </p>
       )}
       {cleanup.search_incomplete && (
         <p className="cleanup-warning">The search for qBittorrent&apos;s folders was cut short, so some downloads may be missing.</p>
       )}
-      {safeItems.length > 0 && (
-        <>
-          <div className="cleanup-actions">
-            <button
-              type="button"
-              className="secondary"
-              disabled={creating}
-              onClick={() => choose(safeItems.slice(0, MAX_SELECTED).map((item) => item.id))}
-            >
-              {safeItems.length > MAX_SELECTED ? `Select largest ${MAX_SELECTED}` : "Select all"}
-            </button>
-            <button type="button" className="secondary" disabled={creating || !chosen.length} onClick={() => choose([])}>
-              Clear
-            </button>
-            <span role="status">
-              {chosen.length > 0 ? `${downloads(chosen.length)} selected, ${formatBytes(chosenBytes)}` : "Nothing selected"}
-            </span>
-          </div>
-          <ul className="usage-list cleanup-list" aria-label="Downloads that can be removed">
-            {(showAll ? safeItems : safeItems.slice(0, INITIAL_ITEMS)).map((item) => {
-              const checked = selected.includes(item.id);
-              return (
-                <li key={item.id}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={creating || (!checked && chosen.length >= MAX_SELECTED)}
-                      onChange={() => choose(checked
-                        ? selected.filter((id) => id !== item.id)
-                        : [...selected, item.id])}
-                    />
-                    <span>{item.name}<small>{details(item)}</small></span>
-                  </label>
-                  <b>{formatBytes(item.reclaimable_bytes)}</b>
-                </li>
-              );
-            })}
-          </ul>
-          {safeItems.length > INITIAL_ITEMS && (
-            <button type="button" className="secondary usage-toggle" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-              {showAll ? `Show first ${INITIAL_ITEMS}` : `Show all ${safeItems.length}`}
-            </button>
-          )}
-          <div className="cleanup-actions">
-            <button type="button" className="primary" disabled={creating || !chosen.length} onClick={() => void create()}>
-              {creating
-                ? <LoaderCircle className="spin" size={16} aria-hidden="true" />
-                : <TerminalSquare size={16} aria-hidden="true" />}
-              {creating ? "Checking qBittorrent…" : "Create delete command"}
-            </button>
-          </div>
-          {error && <div className="form-error" role="alert">{error}</div>}
-          {commands && (
-            <>
-              {commands.commands.length > 0 && (
-                <p>
-                  Paste this into the Unraid terminal. It checks every download and library file
-                  again, shows the list, and deletes nothing until you type DELETE. Deleted
-                  downloads cannot be recovered.
-                </p>
-              )}
-              {commands.skipped > 0 && (
-                <p className="cleanup-warning">
-                  {downloads(commands.skipped)} left out because qBittorrent changed since the scan.
-                  Run Scan now to check again.
-                </p>
-              )}
-              {commands.commands.map((command, index) => <CommandBox key={index} command={command} />)}
-            </>
-          )}
-        </>
+      {safeItems.length > 0 && <DownloadPicker items={safeItems} label="Downloads that can be removed" />}
+      {leftoverItems.length > 0 && (
+        <div className="cleanup-leftovers">
+          <h4>Leftovers</h4>
+          <p>
+            <b>{formatBytes(cleanup.leftover?.bytes ?? 0)}</b> in {downloads(cleanup.leftover?.count ?? 0)} that
+            no connected qBittorrent, Sonarr or Radarr knows about.
+          </p>
+          <p className="cleanup-warning">
+            Each one may be your only copy, including anything you downloaded by hand, or still be used by an app that is not connected here. Select only what you no longer want.
+          </p>
+          <DownloadPicker items={leftoverItems} label="Leftover downloads" leftovers />
+        </div>
       )}
       {(cleanup.review?.count ?? 0) > 0 && (
         <details className="cleanup-review">

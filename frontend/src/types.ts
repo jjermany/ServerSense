@@ -213,6 +213,7 @@ export type DownloadItem = {
   file_count: number;
   seeding_days: number | null;
   ratio: number | null;
+  unchanged_days?: number;
   reasons: string[];
 };
 export type DownloadTotal = { count: number; bytes: number };
@@ -222,6 +223,7 @@ export type DownloadCleanup = {
   captured_at?: string | null;
   scan_running_or_queued?: boolean;
   safe?: DownloadTotal;
+  leftover?: DownloadTotal;
   review?: DownloadTotal;
   not_in_qbittorrent?: DownloadTotal;
   review_reasons?: (DownloadTotal & { reason: string })[];
@@ -232,10 +234,11 @@ export type DownloadCleanup = {
   search_incomplete?: boolean;
   truncated?: boolean;
   safe_items?: DownloadItem[];
+  leftover_items?: DownloadItem[];
   review_items?: DownloadItem[];
 };
 export type DownloadCommands = {
-  commands: { kind: "qbittorrent" | "files"; count: number; bytes: number; command: string }[];
+  commands: { kind: "qbittorrent" | "files" | "leftovers"; count: number; bytes: number; command: string }[];
   skipped: number;
 };
 export type ShareUsage = {

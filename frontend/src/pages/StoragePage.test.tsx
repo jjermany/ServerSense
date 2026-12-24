@@ -81,10 +81,10 @@ const cleanupReady = {
   safe_items: [item, { ...item, id: "b".repeat(20), name: "Other.Release", reclaimable_bytes: 30 }],
   review_items: [{ ...item, id: "c".repeat(20), name: "Unknown.Release", safe: false, reclaimable_bytes: 9 }],
 };
-const mockCleanup = (command: () => Promise<unknown>) =>
+const mockCleanup = (command: () => Promise<unknown>, extra: object = {}) =>
   vi.mocked(api).mockImplementation((path: string) => {
     if (path === "/api/storage/usage") return Promise.resolve(usageReady);
-    if (path === "/api/storage/downloads") return Promise.resolve(cleanupReady);
+    if (path === "/api/storage/downloads") return Promise.resolve({ ...cleanupReady, ...extra });
     if (path === "/api/storage/downloads/command") return command();
     if (path === "/api/storage/forecast") return Promise.resolve(forecast);
     return Promise.resolve([]);
@@ -293,6 +293,33 @@ describe("storage live telemetry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     expect(screen.getByText("2 downloads selected, 70 B")).toBeVisible();
     expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("keeps leftovers apart, without selecting them all at once", async () => {
+    mockCleanup(() => Promise.resolve({
+      commands: [{ kind: "leftovers", count: 1, bytes: 50, command: "bash leftover" }], skipped: 0,
+    }), {
+      leftover: { count: 1, bytes: 50 },
+      leftover_items: [{
+        ...item, id: "d".repeat(20), name: "Show.S08", safe: false, in_qbittorrent: false,
+        seeding_days: null, ratio: null, unchanged_days: 12, reclaimable_bytes: 50,
+      }],
+    });
+    renderPage();
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    const leftover = screen.getByRole("checkbox", { name: /Show\.S08.*Last changed 12 days/ });
+    expect(leftover).not.toBeChecked();
+    expect(screen.getAllByRole("button", { name: "Select all" })).toHaveLength(1);
+    fireEvent.click(leftover);
+    fireEvent.click(screen.getAllByRole("button", { name: "Create delete command" })[1]);
+    await act(async () => undefined);
+    expect(api).toHaveBeenCalledWith("/api/storage/downloads/command", {
+      method: "POST",
+      body: JSON.stringify({ ids: ["d".repeat(20)] }),
+    });
+    expect(screen.getByText("These may be your only copies.")).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("bash leftover");
   });
 
   it("explains why a delete command could not be created", async () => {

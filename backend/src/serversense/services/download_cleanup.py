@@ -4,7 +4,8 @@ Everything here is read-only. A download is called safe only when independent ev
 agrees: qBittorrent says it is complete and has seeded long enough, the files on disk are the
 torrent's files, Sonarr/Radarr imported every one that matters and still has a file for each
 title, and the disk scan saw each of those library files as a separate file outside the
-download folders. Anything unproven is left for review.
+download folders. Anything unproven is left for review. A leftover is different: no client or
+media manager knows it, so it may be the only copy and only the administrator can choose it.
 ServerSense never deletes; it can only write a command for the administrator to run.
 """
 
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MIN_SEED_DAYS = 30
 ORPHAN_MIN_AGE_DAYS = 30
+LEFTOVER_MIN_AGE_DAYS = 1
 MIN_ITEM_BYTES = 100 * 1000 * 1000
 # Larger files must each match an import; smaller ones may only add up to this much.
 UNEXPLAINED_FILE_BYTES = 10 * 1000 * 1000
@@ -90,6 +92,11 @@ REASONS = {
     "links_not_fully_checked": "There were too many symbolic links to check them all.",
     "shared_with_torrent": "Another torrent may use the same files.",
     "other_client": "A qBittorrent connection is turned off in Settings, so it may still be seeding there.",
+    "grabbed_not_imported": "Sonarr or Radarr grabbed it but has not imported it.",
+    "changed_today": "Its files changed in the last day, so something may still be using it.",
+    "managers_not_checked": "Sonarr and Radarr could not be fully checked, so they may know it.",
+    "holds_library_file": "It may hold a file that Sonarr or Radarr uses as the library copy.",
+    "not_one_release": "Its name does not look like one release, so it may hold other things.",
     "unsupported_name": "Its name contains characters that are unsafe in a command.",
 }
 
@@ -628,6 +635,14 @@ def prepare(db: Session) -> tuple[Context | None, str]:
     servers = _integrations(db, ("plex",))
     roots, mounts = _library_roots(db)
     disabled = _client_disabled(db)
+    # A manager that is turned off may still know a download, so its silence proves nothing.
+    unavailable = set(
+        db.scalars(
+            select(Integration.name).where(
+                Integration.provider.in_(("sonarr", "radarr")), Integration.enabled.is_(False)
+            )
+        )
+    )
     # No database transaction may stay open during network requests or the scan.
     db.commit()
     torrents: list[Torrent] = []
@@ -646,7 +661,6 @@ def prepare(db: Session) -> tuple[Context | None, str]:
             logger.warning("Plex collection failed: %s", type(exc).__name__)
             plex = "unavailable"
     inventories: dict[int, dict[int, dict[str, Any]]] = {}
-    unavailable: set[str] = set()
     for manager in managers:
         try:
             files = fetch_inventory(manager)
@@ -696,12 +710,14 @@ def _distinctive(name: str) -> bool:
 
 def fetch_history(
     managers: list[Integration], hashes: set[str], names: set[str], unavailable: set[str]
-) -> tuple[dict[str, _Record], dict[str, _Record]]:
-    """What each download was grabbed and imported for, by hash and by imported path."""
+) -> tuple[dict[str, _Record], dict[str, _Record], set[str]]:
+    """What each download was imported for, by hash and by path, and every grabbed release."""
     from serversense.services.integrations import _integer, _mapping, _request
 
     by_hash: dict[str, _Record] = defaultdict(_Record)
     by_name: dict[str, _Record] = defaultdict(_Record)
+    releases = {_release(name) for name in names}
+    grabbed: set[str] = set()
     deadline = time.monotonic() + MAX_NETWORK_SECONDS
     for manager in managers:
         identity = "episodeId" if manager.provider == "sonarr" else "movieId"
@@ -737,6 +753,10 @@ def fetch_history(
                 media_id = _integer(raw.get(identity))
                 if not media_id:
                     continue
+                if event == "grabbed":
+                    title = _release(str(raw.get("sourceTitle") or ""))
+                    if title in releases:
+                        grabbed.add(title)
                 media = (manager.id, media_id)
                 dropped = _components(_posix(_mapping(raw.get("data")).get("droppedPath")))
                 targets = []
@@ -750,7 +770,9 @@ def fetch_history(
                         target.imports.append((media, dropped))
             if len(records) < HISTORY_PAGE:
                 break
-    return by_hash, by_name
+        else:
+            unavailable.add(manager.name)
+    return by_hash, by_name, grabbed
 
 
 def _named_evidence(record: _Record, path: str) -> _Record:
@@ -799,6 +821,11 @@ def _all_imported(item: Item, evidence: _Record) -> bool:
             return False
         small += size
     return small <= UNEXPLAINED_TOTAL_BYTES
+
+
+def _release(name: str) -> str:
+    stem, extension = os.path.splitext(name)
+    return (stem if extension.lower() in _VIDEO else name).casefold()
 
 
 class _TorrentIndex:
@@ -923,6 +950,39 @@ def _overlaps(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/") or root.startswith(path + "/")
 
 
+# What is allowed against a leftover. Any other objection keeps it in review.
+_LEFTOVER_REASONS = frozenset({"no_import_record", "recently_changed"})
+
+
+def _leftover_objections(
+    context: Context, item: Item, unavailable: set[str], grabbed: set[str], now: datetime
+) -> list[str]:
+    """Reasons an unknown download may still be in use or be more than one download."""
+    reasons = []
+    # Unread managers cannot be said to have no record of it.
+    if unavailable or not context.managers:
+        reasons.append("managers_not_checked")
+    if _release(PurePosixPath(item.path).name) in grabbed:
+        reasons.append("grabbed_not_imported")
+    if now.timestamp() - item.newest < LEFTOVER_MIN_AGE_DAYS * 86400:
+        reasons.append("changed_today")
+    if any(
+        size in context.watch.library_sizes and not context.watch.library_files.get(size)
+        for _, size in item.files
+    ):
+        reasons.append("holds_library_file")
+    folders = {relative.split("/")[0] for relative, _ in item.files if "/" in relative}
+    # "tv-1080p" is a category, and several releases inside one folder are several downloads.
+    if (
+        not _distinctive(PurePosixPath(item.path).name)
+        or sum(_distinctive(folder) for folder in folders) >= 2
+    ):
+        reasons.append("not_one_release")
+    if _inside_mount(item.path, context.library_mounts):
+        reasons.append("inside_library")
+    return reasons
+
+
 def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
     """Judge every watched download that holds space of its own."""
     now = now or datetime.now(UTC)
@@ -936,7 +996,7 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
     plex = _PlexIndex(context.plex_files)
     unavailable = set(context.unavailable)
     records = [item for item in watch.items.values() if item.unlinked_bytes >= MIN_ITEM_BYTES]
-    by_hash, by_name = fetch_history(
+    by_hash, by_name, grabbed = fetch_history(
         context.managers,
         {torrent.hash for item in records for torrent in owners.get(item.path, [])},
         {PurePosixPath(item.path).name.casefold() for item in records},
@@ -1010,6 +1070,14 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
         usable = all(_safe_text(value) for value in (item.path, *library))
         if not usable:
             reasons.append("unsupported_name")
+        leftover = (
+            not torrents and "no_import_record" in reasons and _LEFTOVER_REASONS.issuperset(reasons)
+        )
+        if leftover and (
+            objections := _leftover_objections(context, item, unavailable, grabbed, now)
+        ):
+            leftover = False
+            reasons = objections + reasons
         entry: dict[str, Any] = {
             "id": hashlib.sha256(item.path.encode("utf-8", "replace")).hexdigest()[:20],
             "name": _display(name),
@@ -1017,6 +1085,8 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
             "path": item.path if usable else _display(item.path),
             "titles": [_display(title) for title in titles[:3]],
             "reasons": list(dict.fromkeys(reasons)),
+            "leftover": leftover,
+            "unchanged_days": max(0, int((now.timestamp() - item.newest) // 86400)),
             "in_qbittorrent": bool(torrents),
             "reclaimable_bytes": item.unlinked_bytes,
             "file_count": len(item.files),
@@ -1046,15 +1116,21 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
     for entry in results:
         entry["safe"] = not entry["reasons"]
         entry["reasons"] = entry["reasons"] or ["library_copy_verified"]
-    results.sort(key=lambda entry: (not entry["safe"], -int(entry["reclaimable_bytes"])))
+    results.sort(
+        key=lambda entry: (
+            not entry["safe"],
+            not entry["leftover"],
+            -int(entry["reclaimable_bytes"]),
+        )
+    )
 
     def total(rows: list[dict[str, Any]]) -> dict[str, int]:
         return {"count": len(rows), "bytes": sum(int(row["reclaimable_bytes"]) for row in rows)}
 
     review: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for entry in results:
-        if not entry["safe"]:
-            review[entry["reasons"][0]].append(entry)
+    unproven = [entry for entry in results if not entry["safe"] and not entry["leftover"]]
+    for entry in unproven:
+        review[entry["reasons"][0]].append(entry)
     review_reasons: list[dict[str, Any]] = [
         {"reason": reason, **total(rows)} for reason, rows in review.items()
     ]
@@ -1069,7 +1145,8 @@ def finish(context: Context, now: datetime | None = None) -> dict[str, Any]:
             if item.loose or (item.integration_id, item.parent) not in watch.directories
         ),
         "safe": total([entry for entry in results if entry["safe"]]),
-        "review": total([entry for entry in results if not entry["safe"]]),
+        "leftover": total([entry for entry in results if entry["leftover"]]),
+        "review": total(unproven),
         "not_in_qbittorrent": total([entry for entry in results if not entry["in_qbittorrent"]]),
         "review_reasons": review_reasons,
         "unavailable_managers": sorted(_display(name) for name in unavailable),
@@ -1098,7 +1175,9 @@ NOTE = (
     "Sonarr or Radarr imported every file that matters in it and still has a file for every "
     "title, the files on disk match what qBittorrent would delete, and the scan saw "
     "each of those library files on disk as a separate file. Reclaimable size is only the part "
-    "no hardlink shares. ServerSense cannot delete anything: the Storage page writes a command "
+    "no hardlink shares. Leftovers are not proven safe: no connected qBittorrent, Sonarr or "
+    "Radarr knows them, so each may be the only copy or in use by an app that is not "
+    "connected, and only the administrator can decide. ServerSense cannot delete anything: the Storage page writes a command "
     "for the administrator to run. Never write or suggest a deletion command in an answer."
 )
 PLEX_NOTES = {
@@ -1115,6 +1194,7 @@ _PUBLIC_FIELDS = (
     "titles",
     "safe",
     "in_qbittorrent",
+    "unchanged_days",
     "reclaimable_bytes",
     "file_count",
     "seeding_days",
@@ -1133,11 +1213,14 @@ def public_view(data: dict[str, Any] | None, safe_limit: int, review_limit: int)
         | {"reasons": [REASONS.get(reason, reason) for reason in item.get("reasons", [])]}
         for item in downloads.get("items", [])
     ]
+    leftover_ids = {item["id"] for item in downloads.get("items", []) if item.get("leftover")}
     safe = [item for item in items if item["safe"]]
-    review = [item for item in items if not item["safe"]]
+    leftover = [item for item in items if item["id"] in leftover_ids]
+    review = [item for item in items if not item["safe"] and item["id"] not in leftover_ids]
     return {
         "status": "ready",
         "safe": downloads["safe"],
+        "leftover": downloads.get("leftover", {"count": 0, "bytes": 0}),
         "review": downloads["review"],
         "not_in_qbittorrent": downloads["not_in_qbittorrent"],
         "review_reasons": [
@@ -1153,6 +1236,7 @@ def public_view(data: dict[str, Any] | None, safe_limit: int, review_limit: int)
         "truncated": bool(downloads["truncated"]),
         "note": NOTE,
         "safe_items": safe[:safe_limit],
+        "leftover_items": leftover[:safe_limit],
         "review_items": review[:review_limit],
     }
 
@@ -1176,7 +1260,7 @@ check() {
   case "$p" in /mnt/user/*/*) ;; *) echo "SKIP unexpected path: $p"; return 1;; esac
   [ -e "$p" ] || { echo "SKIP already gone: $p"; return 1; }
   [ -L "$p" ] && { echo "SKIP is a link: $p"; return 1; }
-  [ $# -ge 2 ] || { echo "SKIP no library copy listed: $p"; return 1; }
+  [ "$*" = LEFTOVER ] || [ $# -ge 2 ] || { echo "SKIP no library copy listed: $p"; return 1; }
   have="$(find "$p" -type f -printf '%s\n' | awk '{n++; s+=$1} END {printf "%d:%.0f", n, s}')"
   [ "$have" = "$want" ] || { echo "SKIP files changed since the scan: $p"; return 1; }
   while [ $# -ge 2 ]; do
@@ -1192,12 +1276,16 @@ _SCRIPT_REVIEW = r"""show() { check "$@" && { echo "OK   $1"; ready=$((ready+1))
 ready=0; removed=0
 items show
 echo
-echo "$ready of __COUNT__ downloads passed the check. Library files are not touched."
+echo "$ready of __COUNT__ downloads passed the check. __NOTICE__"
 [ "$ready" -gt 0 ] || return 0
 printf 'Type DELETE to permanently remove them: '
 answer=; read -r answer </dev/tty
 [ "$answer" = DELETE ] || { echo "Nothing was deleted."; return 0; }
 """
+_NOTICES = {
+    False: "Library files are not touched.",
+    True: "WARNING: no library copy was found. These may be your only copies.",
+}
 _SCRIPT_QBITTORRENT = r"""URL=__URL__
 NAME=__USER__
 printf 'qBittorrent address [%s]: ' "$URL"; read -r typed </dev/tty; URL="${typed:-$URL}"; URL="${URL%/}"
@@ -1228,16 +1316,19 @@ SERVERSENSE_END
 """
 
 
-def _script(items: list[dict[str, Any]], client: Integration | None) -> str:
+def _script(items: list[dict[str, Any]], client: Integration | None, leftover: bool = False) -> str:
     lines = []
     for item in items:
         values = [f"/mnt/user/{item['path']}", "|".join(item["hashes"]) or "-"]
         values.append(f"{int(item['file_count'])}:{int(item['apparent_bytes'])}")
         for path, size in item["library"]:
             values += [f"/mnt/user/{path}", str(int(size))]
+        if leftover:
+            values.append("LEFTOVER")
         lines.append('  "$1" ' + " ".join(_quote(value) for value in values))
     body = "items() {\n" + "\n".join(lines) + "\n}\n"
     script = _SCRIPT_HEAD + body + _SCRIPT_REVIEW.replace("__COUNT__", str(len(items)))
+    script = script.replace("__NOTICE__", _NOTICES[leftover])
     if client is None:
         return script + _SCRIPT_FILES + _SCRIPT_TAIL
     connect = _SCRIPT_QBITTORRENT.replace("__URL__", _quote(_url(client))).replace(
@@ -1249,17 +1340,19 @@ def _script(items: list[dict[str, Any]], client: Integration | None) -> str:
 def build_commands(
     db: Session, data: dict[str, Any], captured: datetime | None, scan_path: str, ids: list[str]
 ) -> dict[str, Any]:
-    """Write commands for selected safe downloads after checking qBittorrent again."""
+    """Write commands for selected safe or leftover downloads after checking qBittorrent again."""
     if scan_path not in {"/mnt", "/mnt/user"}:
         raise ValueError("Commands need the storage scan path to be /mnt or /mnt/user")
     if captured is None or datetime.now(UTC) - captured > MAX_COMMAND_SCAN_AGE:
         raise ValueError("The last scan is more than two days old. Run Scan now first")
     stored = {
-        item["id"]: item for item in (data.get("downloads") or {}).get("items", []) if item["safe"]
+        item["id"]: item
+        for item in (data.get("downloads") or {}).get("items", [])
+        if item["safe"] or item.get("leftover")
     }
     chosen = [stored[identity] for identity in dict.fromkeys(ids) if identity in stored]
     if not chosen or len(chosen) != len(set(ids)):
-        raise ValueError("Some selected downloads are no longer marked safe. Refresh the page")
+        raise ValueError("Some selected downloads can no longer be selected. Refresh the page")
     clients = {item.id: item for item in _integrations(db, ("qbittorrent",))}
     disabled = _client_disabled(db)
     db.commit()
@@ -1271,7 +1364,7 @@ def build_commands(
     minimum = {item.id: minimum_seed_days(item) for item in clients.values()}
     by_key = {torrent.key: torrent for torrent in live}
     index = _TorrentIndex(live)
-    groups: dict[int | None, list[dict[str, Any]]] = defaultdict(list)
+    groups: dict[int | str | None, list[dict[str, Any]]] = defaultdict(list)
     skipped = 0
     for item in chosen:
         keys = [(item["integration_id"], identity) for identity in item["hashes"]]
@@ -1284,15 +1377,18 @@ def build_commands(
             and not disabled
         )
         if valid:
-            groups[owners[0].integration_id if owners else None].append(item)
+            unowned = "leftover" if item.get("leftover") else None
+            groups[owners[0].integration_id if owners else unowned].append(item)
         else:
             skipped += 1
     commands = [
         {
-            "kind": "qbittorrent" if key is not None else "files",
+            "kind": ("qbittorrent" if isinstance(key, int) else "leftovers" if key else "files"),
             "count": len(rows),
             "bytes": sum(int(row["reclaimable_bytes"]) for row in rows),
-            "command": _script(rows, clients[key] if key is not None else None),
+            "command": _script(
+                rows, clients[key] if isinstance(key, int) else None, leftover=key == "leftover"
+            ),
         }
         for key, rows in groups.items()
     ]

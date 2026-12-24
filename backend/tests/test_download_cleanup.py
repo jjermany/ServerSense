@@ -362,7 +362,7 @@ def test_old_unknown_download_is_safe_only_with_its_own_import(
     world.torrents = world.torrents[:1]
     result = world.scan()
     assert _item(result, "Film.2016.1080p")["safe"] is True
-    assert _item(result, "01.mkv")["reasons"] == ["no_import_record"]
+    assert _item(result, "01.mkv")["reasons"] == ["not_one_release", "no_import_record"]
     ids = [_item(result, "Film.2016.1080p")["id"]]
     built = build_commands(world.db, _data(result), datetime.now(UTC), "/mnt", ids)
     assert built["commands"][0]["kind"] == "files"
@@ -400,6 +400,111 @@ def test_removed_torrent_does_not_hide_other_file_lists(monkeypatch: pytest.Monk
     client = Integration(id=1, provider="qbittorrent", name="qb", config={"url": "http://qb:1"})
     lists = download_cleanup.fetch_torrent_files(client, [_hash(1), _hash(2), _hash(3)])
     assert set(lists) == {_hash(1), _hash(3)}
+
+
+def test_leftovers_are_offered_separately_and_never_called_safe(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _later(monkeypatch)
+    folder = world.root / "data/complete/movies"
+    world.movie(1, "Anchor", 9000, 20_000)
+    _write(folder / "Show.S08.1080p-GRP/e1.mkv", 9100)
+    _write(folder / "Copied.2020.1080p/film.mkv", 20_000)
+    # A folder that is not one release, and one holding the only copy the library uses.
+    _write(folder / "tv-sonarr/Some.Show.S01/a.mkv", 9200)
+    for number, release in enumerate(("One.2020.1080p", "Two.2021.1080p")):
+        _write(folder / "tv-1080p" / release / "a.mkv", 9300 + number)
+        _write(folder / "Movies 2024 1080p" / release / "a.mkv", 9400 + number)
+    world.library[2] = {"bytes": 21_000}
+    _write(folder / "Kept.2020.1080p/film.mkv", 21_000)
+    result = world.scan()
+    found = {item["name"] for item in result["items"] if item["leftover"]}
+    assert found == {"Show.S08.1080p-GRP", "Copied.2020.1080p"}
+    assert result["leftover"]["count"] == 2
+    assert _item(result, "Show.S08.1080p-GRP")["safe"] is False
+    categories = {"tv-sonarr", "tv-1080p", "Movies 2024 1080p"}
+    for name in categories:
+        assert "not_one_release" in _item(result, name)["reasons"]
+    assert "holds_library_file" in _item(result, "Kept.2020.1080p")["reasons"]
+    assert result["review"]["count"] == 4
+
+    view = share_usage.download_results(world.db, 10, 10)
+    assert len(view["leftover_items"]) == 2
+    assert {item["name"] for item in view["review_items"]} == categories | {"Kept.2020.1080p"}
+
+    now = datetime.now(UTC)
+    ids = [_item(result, name)["id"] for name in ("Anchor", "Show.S08.1080p-GRP")]
+    built = build_commands(world.db, _data(result), now, "/mnt", ids)["commands"]
+    by_kind = {command["kind"]: command["command"] for command in built}
+    assert set(by_kind) == {"qbittorrent", "leftovers"}
+    assert "only copies" in by_kind["leftovers"]
+    assert "Anchor" not in by_kind["leftovers"]
+    assert "LEFTOVER'" not in by_kind["qbittorrent"]
+    with pytest.raises(ValueError):
+        build_commands(world.db, _data(result), now, "/mnt", [_item(result, "tv-sonarr")["id"]])
+    # A torrent added since the scan that may use the files blocks it.
+    world.torrents.append(_torrent(8, "Show.S08.1080p-GRP"))
+    again = build_commands(world.db, _data(result), now, "/mnt", ids[1:])
+    assert again == {"commands": [], "skipped": 1}
+
+
+def test_leftovers_need_every_other_check_to_pass(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    name = "Show.S08.1080p-GRP"
+    world.movie(1, "Anchor", 9000, 20_000)
+    _write(world.root / "data/complete/movies" / name / "e1.mkv", 9100)
+
+    def reasons(days: int = 5) -> list[str]:
+        context, _ = download_cleanup.prepare(world.db)
+        assert context
+        share_usage.scan_storage(world.root, [], context.watch)
+        now = datetime.now(UTC) + timedelta(days=days)
+        item = _item(download_cleanup.finish(context, now), name)
+        assert item["leftover"] is (item["reasons"] == ["recently_changed", "no_import_record"])
+        return item["reasons"]
+
+    # A few days old is allowed, with the reason still shown. Hours old is not.
+    assert reasons() == ["recently_changed", "no_import_record"]
+    assert "changed_today" in reasons(days=0)
+
+    roots = [{"path": (tmp_path / "data/complete").as_posix()}]
+    row = Setting(key="media_libraries", value={"roots": roots}, secret=False)
+    world.db.add(row)
+    world.db.commit()
+    assert "inside_library" in reasons()
+    world.db.delete(row)
+
+    world.add(3, "plex")
+    world.plex_files = [(("downloads", name.lower(), "e1.mkv"), 9100)]
+    assert "used_by_plex" in reasons()
+    world.plex_error = True
+    assert "plex_unavailable" in reasons()
+    world.plex_error = False
+    world.plex_files = []
+    assert reasons() == ["recently_changed", "no_import_record"]
+
+    # Grabbed but waiting for import, such as a Usenet download with no torrent hash.
+    world.history.append({"eventType": "grabbed", "movieId": 7, "sourceTitle": name})
+    assert "grabbed_not_imported" in reasons()
+    world.history.pop()
+
+    # History that is cut short, or a manager that is off, may hide a record.
+    with monkeypatch.context() as patch:
+        patch.setattr(download_cleanup, "HISTORY_PAGE", 1)
+        patch.setattr(download_cleanup, "MAX_HISTORY_PAGES", 1)
+        assert "managers_not_checked" in reasons()
+    world.add(6, "sonarr", enabled=False)
+    assert "managers_not_checked" in reasons()
+    world.db.delete(world.db.get(Integration, 6))
+    world.db.commit()
+    assert reasons() == ["recently_changed", "no_import_record"]
+
+    def broken(_: Integration) -> dict[str, Any]:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(download_cleanup, "fetch_inventory", broken)
+    assert "managers_not_checked" in reasons()
 
 
 def test_every_file_needs_its_own_import(world: World) -> None:
@@ -551,7 +656,7 @@ def test_command_requires_fresh_safe_and_unchanged_downloads(world: World) -> No
     result = world.scan()
     safe, unsafe = _item(result, "Film")["id"], _item(result, "Young")["id"]
     now = datetime.now(UTC)
-    with pytest.raises(ValueError, match="no longer marked safe"):
+    with pytest.raises(ValueError, match="no longer be selected"):
         build_commands(world.db, _data(result), now, "/mnt", [safe, unsafe])
     with pytest.raises(ValueError, match="two days old"):
         build_commands(world.db, _data(result), now - timedelta(days=3), "/mnt", [safe])
@@ -663,6 +768,25 @@ def test_script_deletes_only_what_still_passes(tmp_path: Path) -> None:
     assert (user / "data/complete/Grown/a.mkv").exists()
     assert (user / "data/media/Mamma Mia!/new.mkv").exists()
     assert not list(tmp_path.rglob("pwned"))
+
+
+def test_leftover_script_still_checks_and_asks(tmp_path: Path) -> None:
+    user = tmp_path / "user"
+    _write(user / "data/complete/Show.S08/a.mkv", 100)
+    _write(user / "data/complete/Grown.S01/a.mkv", 101)
+    items = [_entry(f"data/complete/{name}", [], []) for name in ("Show.S08", "Grown.S01")]
+    script = download_cleanup._script(items, None, leftover=True)
+    output = _run(tmp_path, script, "no\n")
+    assert "1 of 2 downloads passed" in output
+    assert "may be your only copies" in output
+    assert (user / "data/complete/Show.S08/a.mkv").exists()
+    _run(tmp_path, script, "DELETE\n")
+    assert not (user / "data/complete/Show.S08").exists()
+    assert (user / "data/complete/Grown.S01/a.mkv").exists()
+
+    # Without the leftover marker, a missing library copy always stops it.
+    output = _run(tmp_path, download_cleanup._script(items[1:], None), "DELETE\n")
+    assert "no library copy listed" in output
 
 
 def test_script_without_its_first_line_still_asks(tmp_path: Path) -> None:

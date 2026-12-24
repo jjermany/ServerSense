@@ -3006,6 +3006,10 @@ button.danger {
   white-space: pre;
   resize: vertical;
 }
+.cleanup-leftovers {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+}
 .cleanup-review {
   margin: 14px 0;
 }

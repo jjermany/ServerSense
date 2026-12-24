@@ -1191,7 +1191,7 @@ def media_library_contents(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
 TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
     "get_download_cleanup": (
-        "Get completed downloads that can be removed safely, with reclaimable size, seed time, ratio and library checks, and those needing review with reasons. Use for what to delete or free up.",
+        "Get completed downloads that can be removed safely, with reclaimable size, seed time, ratio and library checks, leftovers no connected app knows that the user may choose to remove, and those needing review with reasons. Use for what to delete or free up.",
         {
             "type": "object",
             "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}},
