@@ -20,6 +20,12 @@ from serversense.services.media_libraries import (
 )
 from serversense.services.tools import TOOLS, execute_tool, model_view
 
+# A library is an absolute container path ("/media/movies"), which a Windows temporary folder
+# never is, and these tests also need symbolic links and named pipes.
+container_paths = pytest.mark.skipif(
+    os.name != "posix", reason="library folders are POSIX container paths"
+)
+
 
 @pytest.fixture
 def db() -> Session:
@@ -54,6 +60,7 @@ def test_library_paths_reject_unsafe_locations(path: str) -> None:
         validate_library_path(path)
 
 
+@container_paths
 def test_scan_measures_title_folders_and_rejects_escaped_symlinks(tmp_path: Path) -> None:
     library = tmp_path / "movies"
     outside = tmp_path / "outside"
@@ -70,6 +77,7 @@ def test_scan_measures_title_folders_and_rejects_escaped_symlinks(tmp_path: Path
         )
 
 
+@container_paths
 def test_first_scan_is_a_baseline_and_later_scans_record_title_changes(
     db: Session, tmp_path: Path
 ) -> None:
@@ -118,6 +126,7 @@ def test_first_scan_is_a_baseline_and_later_scans_record_title_changes(
     assert "logical_net_bytes" not in viewed["items"][0]
 
 
+@container_paths
 def test_failed_scan_preserves_the_previous_snapshot(db: Session, tmp_path: Path) -> None:
     library = tmp_path / "movies"
     _write(library / "Dune (2021)" / "Dune (2021).mkv", 20)
@@ -132,6 +141,7 @@ def test_failed_scan_preserves_the_previous_snapshot(db: Session, tmp_path: Path
     assert execute_tool(db, "get_media_library_contents", {})["title_count"] == 1
 
 
+@container_paths
 def test_changing_library_paths_starts_a_fresh_baseline(db: Session, tmp_path: Path) -> None:
     first = tmp_path / "movies"
     second = tmp_path / "films"
@@ -157,6 +167,7 @@ def test_library_questions_require_the_library_tool() -> None:
     assert "path" not in TOOLS["get_media_library_contents"][1]["properties"]
 
 
+@container_paths
 def test_scan_skips_non_regular_files_and_rejects_escaped_roots(tmp_path: Path) -> None:
     library = tmp_path / "movies"
     _write(library / "Dune (2021)" / "Dune (2021).mkv", 20)
@@ -176,6 +187,7 @@ def test_scan_skips_non_regular_files_and_rejects_escaped_roots(tmp_path: Path) 
         )
 
 
+@container_paths
 def test_renaming_a_library_updates_the_stored_snapshot(db: Session, tmp_path: Path) -> None:
     library = tmp_path / "movies"
     _write(library / "Dune (2021)" / "Dune (2021).mkv", 20)
@@ -202,6 +214,7 @@ def test_renaming_a_library_updates_the_stored_snapshot(db: Session, tmp_path: P
     assert stored["kind"] == "tv"
 
 
+@container_paths
 def test_directory_picker_lists_child_folders_and_rejects_blocked_paths(
     db: Session, tmp_path: Path
 ) -> None:

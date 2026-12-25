@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import time
 import uuid
 from collections.abc import Callable
@@ -82,7 +83,7 @@ def validate_library_path(value: str) -> str:
         raise ValueError("Library path must be an absolute container path")
     if ".." in Path(path).parts:
         raise ValueError("Library path cannot contain parent-directory segments")
-    normalized = os.path.normpath(path)
+    normalized = posixpath.normpath(path)
     if normalized in _BLOCKED_EXACT or any(
         normalized == prefix or normalized.startswith(prefix + "/") for prefix in _BLOCKED_PREFIXES
     ):
@@ -793,7 +794,7 @@ def list_directories(
         for child in sorted(location.iterdir(), key=lambda item: item.name.casefold()):
             if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
                 continue
-            child_path = os.path.normpath(str(child))
+            child_path = posixpath.normpath(str(child))
             if not allowed(child_path):
                 continue
             if len(directories) >= MAX_BROWSE_DIRECTORIES:
@@ -828,7 +829,7 @@ def browse_library_directories(db: Session, path: str | None) -> dict[str, Any]:
         raise ValueError("Library path must be an absolute container path")
     if ".." in Path(requested).parts:
         raise ValueError("Library path cannot contain parent-directory segments")
-    normalized = os.path.normpath(requested)
+    normalized = posixpath.normpath(requested)
     if any(
         normalized == prefix or normalized.startswith(prefix + "/") for prefix in _BLOCKED_PREFIXES
     ) or normalized in {"/", "/mnt"}:
