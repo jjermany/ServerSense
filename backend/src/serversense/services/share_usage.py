@@ -942,7 +942,9 @@ def _finish_downloads(
         return {"status": "failed"}
 
 
-def download_results(db: Session, safe_limit: int, review_limit: int) -> dict[str, Any]:
+def download_results(
+    db: Session, safe_limit: int, review_limit: int, name: str = ""
+) -> dict[str, Any]:
     """What can be removed from the download folders, as of the last completed scan."""
     _, value = _stored(db)
     settings = public_settings(db)
@@ -958,12 +960,12 @@ def download_results(db: Session, safe_limit: int, review_limit: int) -> dict[st
         "scan_running_or_queued": settings["scan_status"] == "scanning"
         or settings["scan_requested"],
         "delete_allowed": settings["file_access"] == FILE_ACCESS[1],
-    } | download_cleanup.public_view(_snapshot(db, value), safe_limit, review_limit)
+    } | download_cleanup.public_view(_snapshot(db, value), safe_limit, review_limit, name)
 
 
 def download_cleanup_tool(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     limit = min(max(int(args.get("limit", 15)), 1), 50)
-    return download_results(db, limit, limit)
+    return download_results(db, limit, limit, str(args.get("name") or ""))
 
 
 def scan_evidence(db: Session) -> tuple[dict[str, Any], datetime | None, str, datetime]:

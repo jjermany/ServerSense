@@ -994,3 +994,69 @@ def test_integration_and_download_api(authenticated_client: TestClient) -> None:
 )
 def test_asking_what_to_delete_is_not_refused(question: str, intent: str) -> None:
     assert classify_intent(question) == intent
+
+
+def _gathered(
+    monkeypatch: pytest.MonkeyPatch, question: str, history: list[dict[str, str]]
+) -> list[str]:
+    from serversense.db import SessionLocal
+    from serversense.services.sense_jobs import _curated_context
+
+    monkeypatch.setattr(
+        "serversense.services.sense_jobs.execute_tool", lambda *_: {"status": "ready"}
+    )
+    with SessionLocal() as db:
+        context = _curated_context(db, question, "status", {"history": history}, 30000, 20000)
+    return list(context["telemetry"])
+
+
+def test_follow_ups_about_a_listed_download_gather_the_cleanup_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = {"role": "user", "content": "Where is Fjord.2026.2160p located?"}
+    answer = {
+        "role": "assistant",
+        "content": "The cleanup scan lists Fjord.2026.2160p. It is marked safe to remove.",
+    }
+    # Neither follow-up names the topic, so only the conversation says what "it" is.
+    for question in (
+        "Okay well how did it end up on our list?",
+        "Its odd because earlier scans today did not pick it up.",
+    ):
+        assert "get_download_cleanup" in _gathered(monkeypatch, question, [asked, answer])
+        assert "get_download_cleanup" not in _gathered(monkeypatch, question, [])
+    # Only the previous exchange counts, so the topic does not stick to later questions.
+    later = [
+        asked,
+        answer,
+        {"role": "user", "content": "How is the CPU?"},
+        answer | {"content": "Idle."},
+    ]
+    assert "get_download_cleanup" not in _gathered(monkeypatch, "And memory?", later)
+    # "What was deleted?" stays a question about history.
+    deleted = [{"role": "user", "content": "What was deleted today?"}]
+    assert "get_download_cleanup" not in _gathered(monkeypatch, "And yesterday?", deleted)
+
+
+def test_sense_can_look_up_one_download_and_learn_why_it_is_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _later(monkeypatch)
+    world.movie(1, "Anchor", 9000, 20_000)
+    world.movie(2, "Film.2016.1080p", 9100, 21_000)
+    world.movie(3, "Third.2019.1080p", 9200, 22_000)
+    world.torrents = world.torrents[:1] + world.torrents[2:]
+    world.scan()
+
+    # A limit of one would otherwise hide the smaller download.
+    view = share_usage.download_cleanup_tool(world.db, {"limit": 1, "name": "film.2016"})
+    assert [item["name"] for item in view["safe_items"]] == ["Film.2016.1080p"]
+    assert view["safe_items"][0]["in_qbittorrent"] is False
+    assert view["name_matches"] == 1
+    assert view["safe"]["count"] == 3
+    assert share_usage.download_cleanup_tool(world.db, {"name": "Nothing"})["name_matches"] == 0
+    assert "name_matches" not in share_usage.download_cleanup_tool(world.db, {})
+    # Why a download nobody seeds is listed, why it appears when it does, and what is not kept.
+    assert "unchanged for 30 days" in view["note"]
+    assert "first scan after" in view["note"]
+    assert "earlier scans" in view["note"]

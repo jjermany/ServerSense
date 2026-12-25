@@ -358,7 +358,13 @@ def _curated_context(
         else:
             names.append("get_storage_forecast" if intent != "status" else "get_array_status")
     # "What was deleted?" asks about history, not about what may be removed.
-    cleanup_text = text.replace("deleted", "").replace("removed", "")
+    # A follow-up ("how did it end up on our list?") names nothing, so the previous exchange
+    # says whether it is about the cleanup list. Without the results the model has nothing to
+    # answer from.
+    previous = " ".join(
+        str(item.get("content") or "").lower() for item in snapshot.get("history", [])[-2:]
+    )
+    cleanup_text = f"{text} {previous}".replace("deleted", "").replace("removed", "")
     if any(term in cleanup_text for term in _CLEANUP_TERMS):
         names.append("get_download_cleanup")
         tool_arguments["get_download_cleanup"] = {"limit": 10}

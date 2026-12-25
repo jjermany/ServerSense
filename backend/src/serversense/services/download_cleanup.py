@@ -1237,7 +1237,14 @@ NOTE = (
     "Sonarr or Radarr imported every file that matters in it and still has a file for every "
     "title, the files on disk match what qBittorrent would delete, and the scan saw "
     "each of those library files on disk as a separate file. Reclaimable size is only the part "
-    "no hardlink shares. Leftovers are not proven safe: no connected qBittorrent, Sonarr or "
+    "no hardlink shares. A safe download with in_qbittorrent false is not seeded by any "
+    "connected qBittorrent, so it has no seed time or ratio; in place of seeding, its files must "
+    f"have gone unchanged for {ORPHAN_MIN_AGE_DAYS} days, with the same import and library "
+    "checks. Such a download is in review until then and first appears as safe on the first scan "
+    f"after it reaches {ORPHAN_MIN_AGE_DAYS} days, so compare its unchanged_days with that. "
+    "These results are the last completed scan only; earlier scans are not kept, so do not say "
+    "what they listed. When these results are present the lookup worked: say what they lack, "
+    "never that a lookup failed or is unavailable. Leftovers are not proven safe: no connected qBittorrent, Sonarr or "
     "Radarr knows them, so each may be the only copy or in use by an app that is not "
     "connected, and only the administrator can decide. You cannot delete anything: the administrator does that "
     "on the Storage page. Never write or suggest a deletion command in an answer."
@@ -1264,8 +1271,13 @@ _PUBLIC_FIELDS = (
 )
 
 
-def public_view(data: dict[str, Any] | None, safe_limit: int, review_limit: int) -> dict[str, Any]:
-    """Results without paths, hashes or client identities."""
+def public_view(
+    data: dict[str, Any] | None, safe_limit: int, review_limit: int, name: str = ""
+) -> dict[str, Any]:
+    """Results without paths, hashes or client identities.
+
+    A name keeps only the listed downloads whose name contains it; totals stay complete.
+    """
     downloads = (data or {}).get("downloads")
     if not isinstance(downloads, dict) or downloads.get("status") != "ready":
         status = str((downloads or {}).get("status") or "pending")
@@ -1276,6 +1288,11 @@ def public_view(data: dict[str, Any] | None, safe_limit: int, review_limit: int)
         for item in downloads.get("items", [])
     ]
     leftover_ids = {item["id"] for item in downloads.get("items", []) if item.get("leftover")}
+    wanted = name.strip().casefold()
+    matches: dict[str, int] = {}
+    if wanted:
+        items = [item for item in items if wanted in str(item["name"]).casefold()]
+        matches = {"name_matches": len(items)}
     safe = [item for item in items if item["safe"]]
     leftover = [item for item in items if item["id"] in leftover_ids]
     review = [item for item in items if not item["safe"] and item["id"] not in leftover_ids]
@@ -1300,7 +1317,7 @@ def public_view(data: dict[str, Any] | None, safe_limit: int, review_limit: int)
         "safe_items": safe[:safe_limit],
         "leftover_items": leftover[:safe_limit],
         "review_items": review[:review_limit],
-    }
+    } | matches
 
 
 # --- Command for the administrator -------------------------------------------------------
