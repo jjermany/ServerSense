@@ -165,6 +165,8 @@ Interactive reasoning uses the unified per-model `reasoning_effort`/`fallback_re
 
 - Send an SSE comment keep-alive on the SENSE job stream during silence so idle connections are not dropped, and tell the user after a cancel that the model server may take up to a minute to stop.
 
+- Keep the SENSE message column's grid track at `minmax(0, 1fr)` so a wide table, code block or image in one answer scrolls inside its own bubble and never widens the other messages; keep markdown headings within the shared type scale.
+
 - The SENSE page looks the same after a reload: reopen the conversation that was on screen (session storage), or the one with a running job; draw a followed durable job exactly like a live stream, with the same Stop control; and show failed attempts only in their own conversation, beside the question they answered.
 
 - SENSE suppresses in-app and external completion notifications while the specific job has an authenticated visible-viewer lease. Browser presence renews every five seconds, expires after fifteen seconds, and clears on hide/navigation without changing notification preferences.
