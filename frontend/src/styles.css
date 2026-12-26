@@ -1180,6 +1180,8 @@ button {
 .messages {
   padding: 30px;
   display: grid;
+  /* A zero minimum keeps one wide table or code block from widening every message. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
 }
 .messages article {
@@ -1221,6 +1223,30 @@ button {
   display: block;
   max-width: 100%;
   overflow-x: auto;
+}
+.messages article th,
+.messages article td {
+  /* Cells keep whole words; the table scrolls sideways instead. */
+  overflow-wrap: normal;
+  padding: 3px 10px 3px 0;
+  text-align: left;
+  vertical-align: top;
+}
+.messages article img {
+  height: auto;
+  max-width: 100%;
+}
+.messages article :is(h1, h2, h3, h4, h5, h6) {
+  font-size: var(--fs-base);
+  line-height: 1.4;
+  margin: 12px 0 4px;
+}
+.messages article :is(h1, h2) {
+  font-size: var(--fs-md);
+}
+.messages article :is(ul, ol) {
+  margin: 4px 0;
+  padding-left: 20px;
 }
 .messages article.user > div {
   background: var(--accent-soft);
