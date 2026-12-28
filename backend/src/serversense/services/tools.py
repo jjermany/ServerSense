@@ -1215,7 +1215,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], ToolHandler]] = {
         share_usage,
     ),
     "get_media_library_contents": (
-        "Get movie and TV library folder sizes, title folders, subfolders, file categories, and size changes. Use for questions about files inside media libraries. Library sizes are not array usage.",
+        "Get movie, TV and music library folder sizes, title folders, subfolders, file categories, and size changes. Use for questions about files inside media libraries. Library sizes are not array usage.",
         {
             "type": "object",
             "properties": {

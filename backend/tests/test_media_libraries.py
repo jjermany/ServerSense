@@ -49,6 +49,32 @@ def test_title_files_and_subfolders_are_classified() -> None:
     assert file_category(Path("Dune.en.srt")) == "subtitle"
     assert file_category(Path("poster.jpg")) == "artwork"
     assert file_category(Path("movie.nfo")) == "metadata"
+    assert file_category(Path("Album/01 - Track.FLAC")) == "audio"
+    assert file_category(Path("soundtrack.mp3")) == "audio"
+    assert file_category(Path("notes.txt")) == "other"
+
+
+@container_paths
+def test_music_library_lists_artists_with_album_subfolders(db: Session, tmp_path: Path) -> None:
+    library = tmp_path / "music"
+    _write(library / "Artist" / "First Album" / "01 - One.flac", 30)
+    _write(library / "Artist" / "First Album" / "cover.jpg", 2)
+    _write(library / "Artist" / "Second Album" / "01 - Two.mp3", 5)
+    save_library_roots(db, [{"name": "Music", "path": str(library), "kind": "music"}])
+    collect_media_libraries(db, datetime.now(UTC))
+    result = execute_tool(db, "get_media_library_contents", {"days": 7, "limit": 10})
+    assert result["libraries"][0]["kind"] == "music"
+    title = result["titles"][0]
+    assert title["title"] == "Artist"
+    assert title["kind"] == "music"
+    assert title["categories"]["audio"]["count"] == 2
+    assert title["categories"]["audio"]["bytes"] == 35
+    assert [folder["name"] for folder in title["folders"]] == ["First Album", "Second Album"]
+
+
+def test_library_type_must_be_known(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        save_library_roots(None, [{"name": "Books", "path": "/media/books", "kind": "book"}])  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

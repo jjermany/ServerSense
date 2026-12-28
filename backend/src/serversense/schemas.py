@@ -157,7 +157,7 @@ class MediaLibraryRoot(BaseModel):
     id: str | None = Field(default=None, max_length=32)
     name: str = Field(min_length=1, max_length=80)
     path: str = Field(min_length=1, max_length=240)
-    kind: str = Field(pattern="^(movie|tv)$")
+    kind: str = Field(pattern="^(movie|tv|music)$")
 
 
 class MediaLibrarySettings(BaseModel):

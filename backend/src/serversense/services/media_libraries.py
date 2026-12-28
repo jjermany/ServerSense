@@ -1,4 +1,4 @@
-"""Bounded, path-free measurements of configured movie and TV library folders."""
+"""Bounded, path-free measurements of configured movie, TV and music library folders."""
 
 import hashlib
 import json
@@ -43,6 +43,22 @@ VIDEO_EXTENSIONS = {
     ".webm",
     ".wmv",
 }
+AUDIO_EXTENSIONS = {
+    ".aac",
+    ".aiff",
+    ".alac",
+    ".ape",
+    ".dsf",
+    ".flac",
+    ".m4a",
+    ".mp3",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".wma",
+    ".wv",
+}
+LIBRARY_KINDS = {"movie", "tv", "music"}
 SUBTITLE_EXTENSIONS = {".ass", ".idx", ".srt", ".ssa", ".sub", ".vtt"}
 ARTWORK_EXTENSIONS = {".jpeg", ".jpg", ".png", ".tbn", ".webp"}
 METADATA_EXTENSIONS = {".nfo", ".xml"}
@@ -67,7 +83,16 @@ EXTRA_SUFFIXES = (
     "-scene",
     "-short",
 )
-CATEGORIES = ("video", "trailer", "extra", "subtitle", "artwork", "metadata", "other")
+CATEGORIES = (
+    "video",
+    "trailer",
+    "extra",
+    "audio",
+    "subtitle",
+    "artwork",
+    "metadata",
+    "other",
+)
 _BLOCKED_EXACT = {"/", "/mnt", "/mnt/user"}
 _BLOCKED_PREFIXES = ("/config", "/dev", "/proc", "/run", "/sys", "/var/run")
 _BROWSE_STARTS = ("/mnt/user", "/media", "/mnt/media")
@@ -100,8 +125,8 @@ def normalize_roots(roots: list[dict[str, Any]]) -> list[dict[str, str]]:
     for root in roots:
         name = " ".join(str(root.get("name", "")).split())
         kind = str(root.get("kind", ""))
-        if not name or len(name) > 80 or kind not in {"movie", "tv"}:
-            raise ValueError("Each library needs a name and a movie or TV type")
+        if not name or len(name) > 80 or kind not in LIBRARY_KINDS:
+            raise ValueError("Each library needs a name and a movie, TV or music type")
         path = validate_library_path(str(root.get("path", "")))
         folded = name.casefold()
         if folded in names or path in paths:
@@ -138,6 +163,8 @@ def file_category(relative_to_title: Path) -> str:
         return "artwork"
     if suffix in METADATA_EXTENSIONS:
         return "metadata"
+    if suffix in AUDIO_EXTENSIONS:
+        return "audio"
     if suffix not in VIDEO_EXTENSIONS:
         return "other"
     if is_trailer(relative_to_title):
@@ -701,7 +728,8 @@ def library_contents(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "files in title folders and their subfolders. They are not measured array usage. "
             "The first complete scan is a baseline, not an addition. Totals exclude intervals "
             "crossing the requested start. A missing or failed scan keeps the previous snapshot. "
-            "Titles come from the media folder name. Paths and file names are not included."
+            "Titles come from the media folder name; in a music library each title is an "
+            "artist folder and its subfolders are albums. Paths and file names are not included."
         ),
     }
 

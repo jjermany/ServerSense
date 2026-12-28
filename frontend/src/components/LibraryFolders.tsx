@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { Clapperboard, Folder, Library, LoaderCircle, Plus, Save, Trash2, Tv } from "lucide-react";
+import { Clapperboard, Folder, Library, LoaderCircle, Music, Plus, Save, Trash2, Tv } from "lucide-react";
 import { api } from "../api";
 import { nonCredentialInput } from "../autofill";
 import { formatDateTime } from "../timeFormat";
@@ -10,7 +10,11 @@ import SettingsRow from "./SettingsRow";
 import { Card } from "./UI";
 import { useActionStatus } from "./useActionStatus";
 
-type LibraryRoot = { id?: string; name: string; path: string; kind: "movie" | "tv" };
+type LibraryKind = "movie" | "tv" | "music";
+type LibraryRoot = { id?: string; name: string; path: string; kind: LibraryKind };
+const KIND_LABEL: Record<LibraryKind, string> = { movie: "Movies", tv: "TV", music: "Music" };
+const kindIcon = (kind: LibraryKind) =>
+  kind === "tv" ? <Tv size={18} /> : kind === "music" ? <Music size={18} /> : <Clapperboard size={18} />;
 export type LibraryConfig = {
   roots: LibraryRoot[];
   scan_status: string;
@@ -90,7 +94,7 @@ export default function LibraryFolders({
         <span><Library /></span>
         <div>
           <h2>Library folders</h2>
-          <p>Your movie and TV folders. ServerSense measures the files inside each title. Paths stay on the server.</p>
+          <p>Your movie, TV and music folders. ServerSense measures the files inside each title. Paths stay on the server.</p>
         </div>
         <button
           className="secondary"
@@ -116,10 +120,10 @@ export default function LibraryFolders({
                 <SettingsRow
                   key={root.id ?? `new-${index}`}
                   id={`library-${index}`}
-                  icon={root.kind === "tv" ? <Tv size={18} /> : <Clapperboard size={18} />}
+                  icon={kindIcon(root.kind)}
                   name={root.name || "New folder"}
                   detail={root.path || "No folder chosen"}
-                  state={unsaved ? "Unsaved changes" : root.kind === "tv" ? "TV" : "Movies"}
+                  state={unsaved ? "Unsaved changes" : KIND_LABEL[root.kind] ?? "Movies"}
                   tone={unsaved ? "warn" : "neutral"}
                   open={openIndex === index}
                   onToggle={() => show(openIndex === index ? null : index)}
@@ -131,9 +135,10 @@ export default function LibraryFolders({
                     </label>
                     <label>
                       Type
-                      <select value={root.kind} onChange={(event) => change(index, { kind: event.target.value as "movie" | "tv" })}>
+                      <select value={root.kind} onChange={(event) => change(index, { kind: event.target.value as LibraryKind })}>
                         <option value="movie">Movies</option>
                         <option value="tv">TV</option>
+                        <option value="music">Music</option>
                       </select>
                     </label>
                   </div>
