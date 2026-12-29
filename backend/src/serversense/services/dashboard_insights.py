@@ -70,7 +70,7 @@ Review every fact, then choose what matters most. Lead with any urgent alert, th
 - Write sizes and counts as digits exactly as supplied, such as +231 GB or 1.4 TB, never spelled out.
 - Media sizes are logical file sizes, not array usage. Never add instances together or say they caused the array change. Mention at most two, naming the instance. Prefer media_inventory; use media_history only without it.
 - Library folder sizes are logical file sizes from the media library scan, including title subfolders, not array usage. Mention them only when media_libraries reports a current size or a period change.
-- When tracking_since is present, describe changes as since that date, not the full week, and never compare media with the array change. Name specific gaps such as a failed scan, unknown sizes or lower bounds. Otherwise, if media does not account for the array change, say the available history does not explain the full change; never say the cause is unknown.
+- When tracking_since is present, describe changes as since that date, not the full week, and never compare media with the array change. Name only gaps the facts state, such as a failed scan, using the supplied note; an absent size is not a gap. When cleanup is present it explains the drop, so never call the array change unexplained. Otherwise, without tracking_since, if media does not account for the array change, say the available history does not explain the full change; never say the cause is unknown.
 - Mention disks or containers only when attention, not_running or unhealthy lists a problem.
 - Upcoming entries are air or release dates; never call them scheduled imports or guaranteed downloads.
 - Show times only in the supplied 12-hour format with AM or PM."""
@@ -582,6 +582,27 @@ def _without_empty(value: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in value.items() if item not in (None, "", [], {}, 0, False)}
 
 
+def _missing_sizes(missing: int, total: int, noun: str) -> str | None:
+    """Say exactly what lacks a size, so a model never calls a whole instance's sizes missing."""
+    if not missing:
+        return None
+    plural = "" if total == 1 else "s"
+    verb = "has" if missing == 1 else "have"
+    return f"{missing} of {total} {noun}{plural} {verb} no recorded file size"
+
+
+def _inventory_note(row: dict[str, Any]) -> str | None:
+    """Tell a quiet instance apart from one whose changes are not known."""
+    if row["changes"]:
+        total = sum(group["count"] for group in row["changes"].values())
+        return _missing_sizes(row["unknown_size_count"], total, "file change")
+    if row["status"] != "ready" or row["boundary_crossing_changes_excluded_from_totals"]:
+        return None
+    if row["baseline_covers_requested_start"]:
+        return "no file changes in the past 7 days"
+    return "no file changes since tracking began" if row["baseline_at_local_display"] else None
+
+
 def _compact_libraries(libraries: dict[str, Any]) -> dict[str, Any]:
     if libraries.get("status") in {None, "not_configured"}:
         return {}
@@ -656,7 +677,7 @@ def _compact_inventory(inventory: dict[str, Any], detail: _Detail = _FULL_DETAIL
                         else row["baseline_at_local_display"] or "no completed scan",
                         "files": row.get("file_count"),
                         "net_size": row["known_logical_net_display"] if row["changes"] else None,
-                        "unknown_sizes": row["unknown_size_count"],
+                        "note": _inventory_note(row),
                         "uncounted_older_changes": row[
                             "boundary_crossing_changes_excluded_from_totals"
                         ],
@@ -700,9 +721,15 @@ def _compact_history(media: dict[str, Any], detail: _Detail = _FULL_DETAIL) -> d
                         else None,
                         "confirmed_upgrades": group.get("confirmed_quality_upgrades"),
                         "upgrade_net_size": group.get("known_upgrade_net_display")
-                        if group.get("confirmed_quality_upgrades")
+                        # With no size known at all, the total would read as "+0 B".
+                        if (group.get("confirmed_quality_upgrades") or 0)
+                        > (group.get("upgrade_unknown_size_count") or 0)
                         else None,
-                        "upgrades_with_unknown_size": group.get("upgrade_unknown_size_count"),
+                        "note": _missing_sizes(
+                            group.get("upgrade_unknown_size_count") or 0,
+                            group.get("confirmed_quality_upgrades") or 0,
+                            "confirmed upgrade",
+                        ),
                         "unmatched_upgrade_deletions": group.get(
                             "upgrade_deletions_without_matching_import"
                         ),

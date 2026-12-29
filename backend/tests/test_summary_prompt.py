@@ -202,10 +202,66 @@ def test_model_prompt_keeps_inventory_coverage_and_largest_changes() -> None:
     instance = inventory["instances"][0]
     assert instance["scan"] == "failed"
     assert instance["tracking_since"].startswith("December 30")
-    assert instance["unknown_sizes"] == 3
+    assert instance["note"] == "3 of 2700 file changes have no recorded file size"
     assert instance["changes"]["removed"] == "900 (-1.2 TB)"
     assert [item["title"] for item in inventory["largest_changes"]][:2] == ["Title 9", "Title 8"]
     assert len(inventory["largest_changes"]) == 9
+
+
+@pytest.mark.parametrize(
+    ("changed", "note"),
+    [
+        ({}, "no file changes in the past 7 days"),
+        ({"baseline_covers_requested_start": False}, "no file changes since tracking began"),
+        # Neither a failed scan nor an uncounted change proves that nothing changed.
+        ({"status": "collection_failed"}, None),
+        ({"boundary_crossing_changes_excluded_from_totals": 2}, None),
+        ({"baseline_covers_requested_start": False, "baseline_at_local_display": None}, None),
+    ],
+)
+def test_quiet_instance_is_not_reported_as_missing_sizes(
+    changed: dict[str, Any], note: str | None
+) -> None:
+    row = {
+        "instance": "Anime",
+        "status": "ready",
+        "baseline_covers_requested_start": True,
+        "baseline_at_local_display": "December 1, 2029 at 1:00 PM CST",
+        "known_logical_net_display": "+0 B",
+        "unknown_size_count": 0,
+        "boundary_crossing_changes_excluded_from_totals": 0,
+        "changes": {},
+    }
+    instance = insights._compact_inventory({"instances": [row | changed]})["instances"][0]
+    assert instance.get("note") == note
+    assert "net_size" not in instance
+
+
+@pytest.mark.parametrize(
+    ("upgrades", "missing", "net", "note"),
+    [
+        (4, 0, "+1.0 GB", None),
+        (4, 1, "+1.0 GB", "1 of 4 confirmed upgrades has no recorded file size"),
+        (3, 3, None, "3 of 3 confirmed upgrades have no recorded file size"),
+        (1, 1, None, "1 of 1 confirmed upgrade has no recorded file size"),
+    ],
+)
+def test_upgrades_without_sizes_are_counted_and_never_shown_as_zero(
+    upgrades: int, missing: int, net: str | None, note: str | None
+) -> None:
+    group = {
+        "confirmed_quality_upgrades": upgrades,
+        "upgrade_unknown_size_count": missing,
+        "known_upgrade_net_display": "+1.0 GB",
+    }
+    instance = insights._compact_history({"instances": {"Anime": group}})["instances"][0]
+    assert instance.get("note") == note
+    assert instance.get("upgrade_net_size") == net
+
+
+def test_prompt_never_calls_a_cleaned_up_array_change_unexplained() -> None:
+    assert "never call the array change unexplained" in insights.SYSTEM_PROMPT
+    assert "an absent size is not a gap" in insights.SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize(
