@@ -684,6 +684,23 @@ button {
 .forecast-card div span {
   color: var(--muted);
 }
+.disk-group + .disk-group {
+  margin-top: 28px;
+}
+.disk-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.disk-group-head h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.disk-group-head span {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
 .disk-cards {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -720,7 +737,7 @@ button {
 .disk-title div {
   flex: 1;
 }
-.disk-title h2 {
+.disk-title h3 {
   font-size: 15px;
   margin: 0;
 }

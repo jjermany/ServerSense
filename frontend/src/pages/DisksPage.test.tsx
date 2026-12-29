@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
@@ -55,6 +55,40 @@ describe("disk live telemetry", () => {
       await vi.advanceTimersByTimeAsync(SLOW_REFRESH_INTERVAL_MS);
     });
     expect(screen.getByText("42°C")).toBeVisible();
+  });
+
+  it("groups drives into array, pools, cache and flash", async () => {
+    const drive = (name: string, role: string) => ({ ...disk(38), id: name, name, role });
+    vi.mocked(api).mockResolvedValueOnce([
+      drive("flash", "boot"), drive("cache2", "pool"), drive("disk10", "data"), drive("nvme", "pool"),
+      drive("cache", "pool"), drive("disk2", "data"), drive("parity", "parity"),
+    ]);
+    render(
+      <MemoryRouter>
+        <DisksPage />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    const groups = screen.getAllByRole("region").map((region) =>
+      within(region).getAllByRole("heading").map((heading) => heading.textContent),
+    );
+    expect(groups).toEqual([
+      ["Array", "parity", "disk2", "disk10"],
+      ["Pools", "nvme"],
+      ["Cache", "cache", "cache2"],
+      ["Flash", "flash"],
+    ]);
+  });
+
+  it("shows no empty groups", async () => {
+    vi.mocked(api).mockResolvedValueOnce([disk(38)]);
+    render(
+      <MemoryRouter>
+        <DisksPage />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    expect(screen.getAllByRole("region")).toHaveLength(1);
   });
 
   it("refreshes disk details at the slow UI interval", async () => {

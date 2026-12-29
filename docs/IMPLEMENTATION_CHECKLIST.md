@@ -38,6 +38,7 @@ Last updated: 2026-10-21
 - [x] metric-driven storage, forecast, SMART, temperature, and container rules with a 10-minute stopped-container grace period
 - [x] alert and SENSE inventory queries independent of retained-history memory size, scalar stopped-grace evidence checks, removed-device alert exclusion, successful empty Docker inventories, and Docker client cleanup after failures
 - [x] Unraid array/parity state, disk/cache inventory, and available APC UPS data
+- [x] Disks page groups drives into Array, Pools, Cache and Flash
 - [x] combined array capacity from assigned data disks only, with explicit SENSE scope and incompatible legacy-source isolation
 - [x] persisted per-container CPU, memory, health, restarts, and uptime
 - [x] configurable alert thresholds, persistent acknowledgement/dismissal, and per-category encrypted generic webhook, Discord, Pushover, and SMTP email delivery
@@ -145,6 +146,7 @@ Last updated: 2026-10-21
 - [x] Mobile and touch form text uses 16px to prevent focus zoom while preserving pinch-to-zoom.
 - [x] Dashboard summaries receive seven-day inventory changes, per-instance size totals and coverage/failure status with ten bounded examples; paired upgrade summaries expose known net sizes and missing-size counts separately from array usage.
 - [x] Dashboard summary guidance favors concise observations, explicit baseline/reporting-period coverage, and specific evidence limits; avoids overlapping replacement/upgrade recaps and blanket unknown-cause conclusions.
+- [x] Dashboard summaries state when an instance had no file changes and how many changes or upgrades lack a recorded size, and never call an array drop unexplained when a cleanup explains it.
 
 Ordinary SENSE prompts and configuration inputs opt out of credential autofill using browser and password-manager hints; authentication and MFA inputs retain their normal autofill semantics. Quality-upgrade title follow-ups must fetch fresh paired evidence, inherit the most recent requested period, and prefer an explicit current period. Broad snapshots carry up to 100 confirmed movie/episode identities from the same history records as their counts, with truncation labeled.
 
