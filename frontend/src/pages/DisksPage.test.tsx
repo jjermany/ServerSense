@@ -161,4 +161,43 @@ describe("disk live telemetry", () => {
     });
     expect(screen.getByText("42°C")).toBeVisible();
   });
+
+  it("shows power-on time as an age, with the reported hours on the details page", async () => {
+    const aged = { ...disk(38), smart_attributes: { power_on_hours: 43_812 } };
+    const hours = (43_812).toLocaleString();
+    vi.mocked(api).mockResolvedValueOnce([aged]);
+    const list = render(
+      <MemoryRouter>
+        <DisksPage />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    expect(screen.getByText("5.0 years")).toBeVisible();
+    list.unmount();
+
+    vi.mocked(api).mockResolvedValueOnce({ ...aged, temperature_history: [] });
+    render(
+      <MemoryRouter initialEntries={["/disks/disk-1"]}>
+        <Routes>
+          <Route path="/disks/:diskId" element={<DiskDetailsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    expect(screen.getByText("5.0 years")).toBeVisible();
+    expect(screen.getByText(`${hours} hours, reported by SMART`)).toBeVisible();
+  });
+
+  it("shows a dash when SMART reports no power-on hours", async () => {
+    vi.mocked(api).mockResolvedValueOnce({ ...disk(38), temperature_history: [] });
+    render(
+      <MemoryRouter initialEntries={["/disks/disk-1"]}>
+        <Routes>
+          <Route path="/disks/:diskId" element={<DiskDetailsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    expect(screen.getByText("Not reported by SMART")).toBeVisible();
+  });
 });

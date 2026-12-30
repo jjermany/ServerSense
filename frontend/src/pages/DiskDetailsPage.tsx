@@ -13,7 +13,7 @@ import { formatBytes } from "../api";
 import type { Disk } from "../types";
 import { Card, Metric, PageHeader, StaleNotice, Status } from "../components/UI";
 import { SLOW_REFRESH_INTERVAL_MS, useLiveQuery } from "../hooks/useLiveQuery";
-import { formatDate, formatDateTime } from "../timeFormat";
+import { formatDate, formatDateTime, formatPowerOnAge } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 
 type DiskDetails = Disk & {
@@ -57,6 +57,7 @@ export default function DiskDetailsPage() {
   const allocated = disk.total_bytes
     ? (disk.used_bytes / disk.total_bytes) * 100
     : 0;
+  const powerOnAge = formatPowerOnAge(disk.smart_attributes.power_on_hours);
   return (
     <div className="page">
       <Link className="back-link" to="/disks">
@@ -86,9 +87,13 @@ export default function DiskDetailsPage() {
           detail="Latest observed value"
         />
         <Metric
-          label="Power-on hours"
-          value={disk.smart_attributes.power_on_hours?.toLocaleString() ?? "—"}
-          detail="Reported by SMART"
+          label="Power-on time"
+          value={powerOnAge ?? "—"}
+          detail={
+            powerOnAge == null
+              ? "Not reported by SMART"
+              : `${disk.smart_attributes.power_on_hours.toLocaleString()} hours, reported by SMART`
+          }
         />
       </div>
       <div className="disk-detail-grid">

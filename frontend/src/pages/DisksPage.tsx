@@ -8,7 +8,7 @@ import {
   SLOW_REFRESH_INTERVAL_MS,
   useLiveQuery,
 } from "../hooks/useLiveQuery";
-import { formatDateTime } from "../timeFormat";
+import { formatDateTime, formatPowerOnAge } from "../timeFormat";
 import { useTimeZone } from "../timeZoneContext";
 import { attentionReason, groupDisks, isHealthy } from "./diskGroups";
 
@@ -159,9 +159,12 @@ function DiskLine({ disk, note }: { disk: Disk; note?: string }) {
         <span className="sr-only">Temperature </span>
         {disk.temperature_c != null ? `${disk.temperature_c}°C` : "—"}
       </span>
-      <span className="disk-line-hours">
-        <span className="sr-only">Power-on hours </span>
-        {hours != null ? `${hours.toLocaleString()} h on` : "—"}
+      <span
+        className="disk-line-hours"
+        title={hours != null ? `${hours.toLocaleString()} power-on hours` : undefined}
+      >
+        <span className="sr-only">Power-on time </span>
+        {formatPowerOnAge(hours) ?? "—"}
       </span>
       <Status value={disk.smart_status} />
       <ChevronRight size={16} aria-hidden="true" />

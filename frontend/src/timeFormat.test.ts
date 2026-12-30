@@ -3,6 +3,7 @@ import {
   formatChartTime,
   formatDate,
   formatDateTime,
+  formatPowerOnAge,
   formatRangeChartTick,
   localHour,
 } from "./timeFormat";
@@ -27,5 +28,23 @@ describe("configured timezone formatting", () => {
       formatRangeChartTick(timestamp, "30d", "America/Chicago"),
     ).toContain("Sep 1, 2026");
     expect(localHour(new Date(timestamp), "America/Chicago")).toBe(21);
+  });
+});
+
+describe("power-on age", () => {
+  it("shows hours, then days, then years", () => {
+    expect(formatPowerOnAge(1)).toBe("1 hour");
+    expect(formatPowerOnAge(47)).toBe("47 hours");
+    expect(formatPowerOnAge(48)).toBe("2 days");
+    expect(formatPowerOnAge(8765)).toBe("365 days");
+    expect(formatPowerOnAge(8766)).toBe("1.0 years");
+    expect(formatPowerOnAge(43_812)).toBe("5.0 years");
+  });
+
+  it("has no age when SMART reported no usable count", () => {
+    expect(formatPowerOnAge(undefined)).toBeNull();
+    expect(formatPowerOnAge(null)).toBeNull();
+    expect(formatPowerOnAge(-1)).toBeNull();
+    expect(formatPowerOnAge(Number.NaN)).toBeNull();
   });
 });

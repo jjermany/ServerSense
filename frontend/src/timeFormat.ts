@@ -56,6 +56,19 @@ export function formatRangeChartTick(
     : formatDate(value, timeZone);
 }
 
+const HOURS_PER_YEAR = 8766;
+
+/** A SMART power-on hour count as an age, or null when it was not reported. */
+export function formatPowerOnAge(hours: number | null | undefined) {
+  if (hours == null || !Number.isFinite(hours) || hours < 0) return null;
+  if (hours < 48) {
+    const whole = Math.floor(hours);
+    return `${whole} ${whole === 1 ? "hour" : "hours"}`;
+  }
+  if (hours < HOURS_PER_YEAR) return `${Math.floor(hours / 24)} days`;
+  return `${(hours / HOURS_PER_YEAR).toFixed(1)} years`;
+}
+
 export function localHour(value: Date, timeZone: string) {
   const hour = new Intl.DateTimeFormat("en-US", {
     hour: "numeric",
