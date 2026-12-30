@@ -474,3 +474,18 @@ def test_fast_unraid_collection_skips_smart_inventory(
     assert snapshot.containers == []
     assert snapshot.metric["cpu_percent"] is not None
     assert snapshot.state == {}
+
+
+def test_collection_survives_a_host_without_network_counters(monkeypatch: MonkeyPatch) -> None:
+    collector = LinuxCollector(Settings(secret_key="collector-test-secret-key"))
+    monkeypatch.setattr("serversense.services.collectors.psutil.net_io_counters", lambda: None)
+
+    snapshot = collector.collect(
+        include_storage=False,
+        include_disks=False,
+        include_containers=False,
+        include_state=False,
+    )
+
+    assert snapshot.metric["network_rx_bytes"] is None
+    assert snapshot.metric["network_tx_bytes"] is None

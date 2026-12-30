@@ -135,8 +135,9 @@ class LinuxCollector(Collector):
                 "memory_percent": memory.percent,
                 "load_1m": psutil.getloadavg()[0] if hasattr(psutil, "getloadavg") else None,
                 "uptime_seconds": int(now.timestamp() - psutil.boot_time()),
-                "network_rx_bytes": network.bytes_recv,
-                "network_tx_bytes": network.bytes_sent,
+                # psutil reports no counters on a host without network interfaces.
+                "network_rx_bytes": network.bytes_recv if network else None,
+                "network_tx_bytes": network.bytes_sent if network else None,
             },
             storage=(
                 {
