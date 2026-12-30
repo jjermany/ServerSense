@@ -165,9 +165,15 @@ test("fresh installation completes every setup stage and serves the application"
   await saveAISettings();
   await page.getByRole("link", { name: "Storage", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Storage pools" }),
+    page.getByRole("heading", { name: "Array and pools" }),
   ).toBeVisible();
+  await expect(page.getByText("Array", { exact: true })).toBeVisible();
   await expect(page.getByText("cache", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Disks", exact: true }).click();
+  const firstDisk = page.locator("#disk-deck-array .disk-line").first();
+  await expect(firstDisk).toBeHidden();
+  await page.getByRole("button", { name: "Array", exact: true }).click();
+  await expect(firstDisk).toBeVisible();
 
   await page.getByRole("link", { name: "Ask SENSE", exact: true }).click();
   await expect(page.locator('input[name="message"]')).toHaveAttribute("autocomplete", "off");
