@@ -132,6 +132,7 @@ function DiskDeck({
 function DiskLine({ disk, note }: { disk: Disk; note?: string }) {
   const percent = disk.total_bytes ? (disk.used_bytes / disk.total_bytes) * 100 : 0;
   const hours = disk.smart_attributes.power_on_hours;
+  const age = formatPowerOnAge(hours);
   return (
     <Link className="disk-line" to={`/disks/${encodeURIComponent(disk.id)}`}>
       <span className="disk-line-name">
@@ -164,7 +165,7 @@ function DiskLine({ disk, note }: { disk: Disk; note?: string }) {
         title={hours != null ? `${hours.toLocaleString()} power-on hours` : undefined}
       >
         <span className="sr-only">Power-on time </span>
-        {formatPowerOnAge(hours) ?? "—"}
+        {age ? `${age} on` : "—"}
       </span>
       <Status value={disk.smart_status} />
       <ChevronRight size={16} aria-hidden="true" />

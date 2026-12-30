@@ -172,7 +172,7 @@ describe("disk live telemetry", () => {
       </MemoryRouter>,
     );
     await act(async () => undefined);
-    expect(screen.getByText("5.0 years")).toBeVisible();
+    expect(screen.getByText("5.0 years on")).toBeVisible();
     list.unmount();
 
     vi.mocked(api).mockResolvedValueOnce({ ...aged, temperature_history: [] });
