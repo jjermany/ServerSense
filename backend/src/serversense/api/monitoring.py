@@ -107,6 +107,7 @@ def get_storage_forecast(db: Session) -> ForecastResponse:
     )
     return ForecastResponse(
         sampled_at=latest.timestamp,
+        scope=str(storage_scope(latest)["scope"]),
         current_total_bytes=latest.total_bytes,
         current_used_bytes=latest.used_bytes,
         current_free_bytes=latest.free_bytes,

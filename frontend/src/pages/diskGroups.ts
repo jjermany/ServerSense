@@ -26,3 +26,13 @@ export function groupDisks(disks: Disk[]) {
     disks: sorted.filter((disk) => groupKey(disk) === group.key),
   })).filter((group) => group.disks.length > 0);
 }
+
+export const isHealthy = (disk: Disk) => /^(healthy|passed|ok)$/i.test(disk.smart_status);
+
+/** Why a disk deserves a look, or undefined. An unreported status is not a fault. */
+export function attentionReason(disk: Disk): string | undefined {
+  const sectors = disk.smart_attributes.reallocated_sectors;
+  if (sectors > 0) return `${sectors.toLocaleString()} reallocated ${sectors === 1 ? "sector" : "sectors"}`;
+  if (isHealthy(disk) || /^(unknown)?$/i.test(disk.smart_status)) return undefined;
+  return `SMART reports ${disk.smart_status.toLowerCase()}`;
+}

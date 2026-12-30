@@ -29,6 +29,7 @@ import { useTimeZone } from "../timeZoneContext";
 
 type Forecast = {
   sampled_at: string;
+  scope: string;
   current_total_bytes: number;
   current_used_bytes: number;
   current_free_bytes: number;
@@ -73,6 +74,8 @@ export default function StoragePage() {
   const staleness = combineStaleness([historyQuery, forecastQuery, poolsQuery]);
   const error = historyError || forecastError || poolsError;
   const preferred = forecast?.forecasts.find((x) => x.window_days === 30);
+  // Other sources measure one filesystem, which must not be called the array.
+  const array = forecast?.scope === "combined_array_data_disks" ? forecast : undefined;
   const showProjection = range !== "24h";
   const chartData: ChartPoint[] = history.map((point, index) => ({
     ...point,
@@ -133,7 +136,7 @@ export default function StoragePage() {
         <Metric
           label="Available"
           value={forecast ? formatBytes(forecast.current_free_bytes, 2) : "—"}
-          detail="Current free capacity"
+          detail={array ? "Free across the array" : "Current free capacity"}
         />
         <Metric
           label="30-day growth"
@@ -243,15 +246,38 @@ export default function StoragePage() {
           </span>}
         </div>
       </Card>
-      {pools.length > 0 && (
+      {(array || pools.length > 0) && (
         <section aria-labelledby="pool-heading">
           <div className="section-heading">
             <div>
-              <span className="eyebrow">UNRAID POOLS</span>
-              <h2 id="pool-heading">Storage pools</h2>
+              <span className="eyebrow">UNRAID STORAGE</span>
+              <h2 id="pool-heading">Array and pools</h2>
             </div>
           </div>
           <div className="forecast-grid">
+            {array && (
+              <Card className="forecast-card">
+                <span className="eyebrow">ALL DATA DISKS</span>
+                <strong>Array</strong>
+                <div>
+                  <span>Usable capacity</span>
+                  <b>{formatBytes(array.current_total_bytes, 2)}</b>
+                </div>
+                <div>
+                  <span>Used</span>
+                  <b>
+                    {(array.current_total_bytes
+                      ? (array.current_used_bytes / array.current_total_bytes) * 100
+                      : 0
+                    ).toFixed(1)}%
+                  </b>
+                </div>
+                <div>
+                  <span>Free</span>
+                  <b>{formatBytes(array.current_free_bytes, 2)}</b>
+                </div>
+              </Card>
+            )}
             {pools.map((pool) => {
               const usedPercent = pool.total_bytes
                 ? (pool.used_bytes / pool.total_bytes) * 100
@@ -271,6 +297,10 @@ export default function StoragePage() {
                   <div>
                     <span>Used</span>
                     <b>{usedPercent.toFixed(1)}%</b>
+                  </div>
+                  <div>
+                    <span>Free</span>
+                    <b>{formatBytes(pool.free_bytes, 2)}</b>
                   </div>
                   <div>
                     <span>Devices</span>

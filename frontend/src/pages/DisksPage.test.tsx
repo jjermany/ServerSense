@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
@@ -32,6 +32,7 @@ describe("disk live telemetry", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(api).mockReset();
+    window.localStorage.clear();
   });
 
   afterEach(() => {
@@ -69,8 +70,11 @@ describe("disk live telemetry", () => {
       </MemoryRouter>,
     );
     await act(async () => undefined);
-    const groups = screen.getAllByRole("region").map((region) =>
-      within(region).getAllByRole("heading").map((heading) => heading.textContent),
+    const groups = screen.getAllByRole("region").slice(1).map((region) =>
+      [
+        within(region).getByRole("heading").textContent,
+        ...[...region.querySelectorAll(".disk-line-name b")].map((name) => name.textContent),
+      ],
     );
     expect(groups).toEqual([
       ["Array", "parity", "disk2", "disk10"],
@@ -78,6 +82,50 @@ describe("disk live telemetry", () => {
       ["Cache", "cache", "cache2"],
       ["Flash", "flash"],
     ]);
+  });
+
+  it("calls out drives that need attention, but not unreported ones", async () => {
+    vi.mocked(api).mockResolvedValueOnce([
+      { ...disk(38), id: "a", name: "disk1" },
+      { ...disk(44), id: "b", name: "disk2", smart_attributes: { reallocated_sectors: 2 } },
+      { ...disk(40), id: "c", name: "disk3", smart_status: "critical" },
+      { ...disk(30), id: "d", name: "flash", role: "boot", smart_status: "unknown" },
+    ]);
+    render(
+      <MemoryRouter>
+        <DisksPage />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getAllByRole("link")).toHaveLength(2);
+    expect(within(attention).getByText("2 reallocated sectors")).toBeVisible();
+    expect(within(attention).getByText("SMART reports critical")).toBeVisible();
+    const summary = screen.getByRole("region", { name: "Disk summary" });
+    expect(summary).toHaveTextContent("Healthy1 of 4Needs attention2Hottest44° · disk2");
+  });
+
+  it("opens a group like a deck and remembers it", async () => {
+    vi.mocked(api).mockResolvedValue([disk(38)]);
+    const page = (
+      <MemoryRouter>
+        <DisksPage />
+      </MemoryRouter>
+    );
+    render(page);
+    await act(async () => undefined);
+    const deck = () => screen.getByRole("button", { name: "Array" });
+    const cards = () => document.getElementById("disk-deck-array");
+    expect(deck()).toHaveAttribute("aria-expanded", "false");
+    expect(cards()).toHaveAttribute("inert");
+    fireEvent.click(deck());
+    expect(deck()).toHaveAttribute("aria-expanded", "true");
+    expect(cards()).not.toHaveAttribute("inert");
+
+    cleanup();
+    render(page);
+    await act(async () => undefined);
+    expect(deck()).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows no empty groups", async () => {
@@ -88,7 +136,10 @@ describe("disk live telemetry", () => {
       </MemoryRouter>,
     );
     await act(async () => undefined);
-    expect(screen.getAllByRole("region")).toHaveLength(1);
+    expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual([
+      "Disk summary",
+      null,
+    ]);
   });
 
   it("refreshes disk details at the slow UI interval", async () => {

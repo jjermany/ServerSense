@@ -45,6 +45,7 @@ Last updated: 2026-10-21
 - [x] alert API exposes `resolved_at`, bulk acknowledge-all for active unacknowledged visible alerts, and restore (undo dismiss), with a bounded newest-200 list
 - [x] daily retention cleanup and old storage sample downsampling
 - [x] normalized Unraid pool detail and reset-safe calculated network transfer rates
+- [x] array card beside the pools on the Storage page, and expandable Disks groups with a Needs attention list for large arrays
 - [x] authenticated visible-viewer lease with 5-second CPU/network sampling, visibility-aware refresh across monitoring pages, source sample timestamps, and independent Docker, SMART, and storage cadences
 - [x] container `TZ` precedence with validated Settings fallback and shared timezone-aware frontend formatting
 - [x] case-insensitive username login for existing accounts, preserving saved capitalization and case-sensitive passwords

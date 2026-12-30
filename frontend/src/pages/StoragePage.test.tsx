@@ -196,6 +196,34 @@ describe("storage live telemetry", () => {
     expect(screen.getByText("Deterministic 30-day projection")).toBeVisible();
   });
 
+  it("lists the array before the pools", async () => {
+    const pool = {
+      name: "cache", filesystem: "btrfs", status: "healthy", device_count: 2, devices: [],
+      total_bytes: 200, used_bytes: 80, free_bytes: 120, raw_bytes: 400,
+    };
+    const mock = (scope: string) =>
+      vi.mocked(api).mockImplementation((path: string) => {
+        if (path === "/api/storage/pools") return Promise.resolve([pool]);
+        if (path === "/api/storage/usage") return Promise.resolve(usageOff);
+        if (path === "/api/storage/forecast") return Promise.resolve({ ...forecast, scope });
+        return Promise.resolve([]);
+      });
+    mock("combined_array_data_disks");
+    renderPage();
+    await act(async () => undefined);
+    const cards = () =>
+      [...screen.getByRole("region", { name: "Array and pools" }).querySelectorAll(".forecast-card")];
+    expect(cards().map((card) => card.querySelector("strong")?.textContent)).toEqual(["Array", "cache"]);
+    expect(cards()[0]).toHaveTextContent("Usable capacity1000 BUsed90.0%Free100 B");
+
+    cleanup();
+    clearLiveQueryCache();
+    mock("configured_storage_filesystem");
+    renderPage();
+    await act(async () => undefined);
+    expect(cards()).toHaveLength(1);
+  });
+
   it("explains the storage scan and links to its settings while it is off", async () => {
     mockUsage(() => Promise.resolve(usageOff));
     renderPage();

@@ -187,6 +187,7 @@ def test_forecast_and_safe_chat(authenticated_client: TestClient) -> None:
     forecast = authenticated_client.get("/api/storage/forecast")
     assert forecast.status_code == 200
     assert forecast.json()["sampled_at"] is not None
+    assert forecast.json()["scope"] == "combined_array_data_disks"
     window = next(item for item in forecast.json()["forecasts"] if item["window_days"] == 30)
     assert window["bytes_per_day"] > 0
     response = authenticated_client.post(
